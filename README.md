@@ -262,48 +262,22 @@ export AXONFLOW_AUTH=$(echo -n "your-client-id:your-client-secret" | base64)
 export AXONFLOW_USER_TOKEN=<token minted by your org admin>
 ```
 
-## Pro tier license token (`AXONFLOW_LICENSE_TOKEN`)
+## Upgrade to Hosted Starter
 
-Plugin Pro extends the Free baseline (3-day audit retention, 200 governed events / day, 2 active custom policies, 1 HITL approval per rolling 7d) to **30-day retention**, **2,000 events / day**, **unlimited active custom policies**, **unlimited HITL approvals**, and adds the **LLM cost pre-flight** tool (estimate token cost for a multi-step plan before it runs). 90-day window, one-time **$9.99 USD** payment, no auto-renewal, 14-day no-questions refund. See [getaxonflow.com/pricing](https://getaxonflow.com/pricing/) for the full breakdown and the Stripe buy button.
+Hosted Starter is the paid Hosted plan: a monthly subscription bought in the AxonFlow portal on Community SaaS, which raises the Free limits for hosted governance. Subscribe from your account in the portal, then link this installation with the Hosted device-link flow described under [Community SaaS](#community-saas--for-early-exploration-only); the plugin needs no separate licence token. Ask the agent to call `axonflow_list_hosted_starter_features` to see what the plan adds, as the server reports it.
 
-To activate Pro on this Cursor install:
-
-1. **Find your client ID.** From the plugin install root, run:
-
-    ```bash
-    cd ~/.cursor/plugins/local/axonflow-cursor-plugin
-    bash scripts/status.sh
-    ```
-
-    The output includes a `client_id:  cs_<uuid>` line — that's the value Stripe Checkout needs. Copy it. (Same value the v1.4.x output called `tenant_id`; renamed in v1.5.0 for consistency with the rest of AxonFlow's v9 terminology.) Or ask the agent in chat: "what is my AxonFlow client ID?" (both "client ID" and "tenant ID" still work) — the [`axonflow-status` skill](#cursor-skills) will run the script for you and surface the value.
-
-2. **Buy at the pricing page.** Visit [getaxonflow.com/pricing](https://getaxonflow.com/pricing/) and click **Buy Plugin Pro — $9.99**. At Stripe Checkout, paste your `client_id` into the **AxonFlow tenant ID** custom field. (The Stripe form's field label is still "AxonFlow tenant ID" — same value, the label will be renamed in a future release.)
-
-3. **Install the issued license token.** After checkout you'll receive an `AXON-...` token by email. The plugin forwards it as the `X-License-Token` header on every governed agent call once it's loaded. Two ways to load it (token-resolution order described below):
-
-The plugin reads the token in this order — first match wins:
-
-1. `AXONFLOW_LICENSE_TOKEN` environment variable (drop into your shell profile for cross-session persistence).
-2. `~/.config/axonflow/license-token` file (mode `0600` inside the same `0700` directory the community-saas registration lives in). Convenient when you don't want the token in your shell history; safe-mode-only — files with looser permissions are refused with a stderr warning.
-
-When a token is loaded, the mode-clarity canary appends a `Pro tier active` suffix so it's visible at a glance:
-
-```
-[AxonFlow] Connected to AxonFlow at http://localhost:8080 (mode=self-hosted) — Pro tier active
-```
-
-The free / community tier behaviour is unchanged when no token is set — the plugin sends no `X-License-Token` header and the agent treats the request as free-tier.
+> **Plugin Pro is retired.** The plugin no longer reads `AXONFLOW_LICENSE_TOKEN` or `~/.config/axonflow/license-token`, no longer sends an `X-License-Token` header (the `mcp.json` header template is gone too), and the mode-clarity canary no longer appends `Pro tier active`. A leftover token file is ignored and can be deleted.
 
 ### Check status (`scripts/status.sh`)
 
-Need your `client_id` (to paste into the Stripe Checkout custom field at `https://getaxonflow.com/pricing/`)? Want to confirm whether your Pro license token is loaded? Run:
+Need your `client_id`, or want to confirm which endpoint the hooks reach? Run:
 
 ```bash
 cd ~/.cursor/plugins/local/axonflow-cursor-plugin
 bash scripts/status.sh
 ```
 
-Sample output (free tier):
+Sample output:
 
 ```
 AxonFlow Cursor plugin — status
@@ -311,40 +285,31 @@ AxonFlow Cursor plugin — status
   endpoint           https://try.getaxonflow.com
   mode               community-saas
   client_id:         cs_a1b2c3d4-...  (formerly tenant_id)
-  registration file  /home/you/.config/axonflow/try-registration.json
-  license token      unset
-  tier               Free
+  registration file  /home/you/.config/axonflow/hosted-cursor.json
+  tier               resolved by the AxonFlow server (ask the agent to call axonflow_get_tenant_id)
   upgrade            https://getaxonflow.com/pricing/
 
-To upgrade to Pro, copy your client_id above, visit
-https://getaxonflow.com/pricing/, paste the client_id into the Stripe checkout custom field
-(currently labeled "Your AxonFlow tenant ID" on the Stripe form),
-and complete checkout. ...
+Hosted Starter is the paid Hosted plan: subscribe in the AxonFlow portal,
+then link this installation with scripts/hosted-link.mjs.
 ```
 
-Sample output (Pro tier):
+The plan is resolved by the server, not by the plugin. If an old Plugin Pro token is still present, the output adds one `note: retired licence token at …` line saying it can be removed; the token itself is never printed.
 
-```
-  license token      set (AXON-...wxyz, source=env)
-  tier               Pro
-```
+In the chat, use the `/axonflow-status` skill to have the agent run this for you and surface the `client_id`.
 
-The license token is **always** redacted to its last 4 chars. The full token is never printed — output is safe to screen-share or paste into a support ticket.
-
-In the chat, use the `/axonflow-status` skill to have the agent run this for you and surface the `client_id` and tier.
-
-> **Tip:** the same information is available without spawning a shell — just ask the agent "what's my AxonFlow client ID?" (or "tenant ID" — both phrasings still work) and it will call the agent-side `axonflow_get_tenant_id` MCP tool (the wire name keeps its `_tenant_id` suffix for backwards compatibility), which returns the same identifier, the server-resolved tier, and the upgrade URLs. Other agent-callable Pro-related tools include `axonflow_list_pro_features` ("what would I get if I upgraded?") and `axonflow_get_cost_estimate` (Pro-only LLM cost pre-flight). Auto-discovered via the existing MCP HTTP transport — no extra wiring.
+> **Tip:** the same information is available without spawning a shell — just ask the agent "what's my AxonFlow client ID?" (or "tenant ID" — both phrasings still work) and it will call the agent-side `axonflow_get_tenant_id` MCP tool (the wire name keeps its `_tenant_id` suffix for backwards compatibility), which returns the same identifier, the server-resolved tier, and the upgrade URLs. Other related agent-callable tools include `axonflow_list_hosted_starter_features` ("what would I get if I upgraded?") and `axonflow_get_cost_estimate` (the Hosted Starter LLM cost pre-flight). Auto-discovered via the existing MCP HTTP transport — no extra wiring.
 
 ### Free-tier limits and upgrade prompts
 
-When the plugin's hooks hit a Free-tier cap (200 events/day, 2 active custom policies, 1 HITL approval per rolling 7d, or a Pro-only feature), the agent returns a structured upgrade envelope. The plugin parses it and prints a single-line nudge to stderr — visible in Cursor's hook log:
+When the plugin's hooks hit a Free-tier cap (daily governed events, active custom policies, HITL approvals in a rolling 7 days, or a Hosted Starter feature), the agent returns a structured upgrade envelope. The plugin parses it and prints the envelope's own wording and links to stderr — visible in Cursor's hook log:
 
 ```
-[AxonFlow] Daily limit reached on Free tier (200 events). Pro raises this to 2,000/day. Resets at midnight UTC.
-[AxonFlow] Upgrade: https://buy.stripe.com/bJe28qbztcdVchjdkw8k800
+[AxonFlow] Daily limit reached on Free tier (200 events). Hosted Starter replaces the daily limit with a monthly allowance. Resets at midnight UTC.
+[AxonFlow] Upgrade to Hosted Starter: <the envelope's buy_url>
+[AxonFlow] Compare plans: <the envelope's compare_url>
 ```
 
-The plugin also stamps a local back-off file from the response's `Retry-After` header so subsequent governed calls fall through immediately (no thundering herd against the agent) until the cap clears. The upgrade nudge is shown at most once per UTC day so it doesn't spam every hook.
+Older servers label the upgrade tier `Pro` in the envelope; the plugin displays it as Hosted Starter either way. The plugin also stamps a local back-off file from the response's `Retry-After` header so subsequent governed calls are answered locally (no thundering herd against the agent) until the cap clears. The upgrade nudge is shown at most once per UTC day so it doesn't spam every hook.
 
 ### Recovering lost credentials (`scripts/recover-credentials.sh`)
 
@@ -359,7 +324,7 @@ The legacy recovery script prompts for the email the tenant was originally regis
 
 In the chat, use the `/recover-credentials` skill to have the agent walk you through the same flow. The skill instructs the agent to invoke the script via the Shell tool; you fill in the email and token in the integrated terminal.
 
-Recovery is for **free-tier credential loss only**. If you lose your Pro `AXONFLOW_LICENSE_TOKEN`, recover it from the original Stripe / billing email rather than this script.
+Recovery is for credential loss only. Plugin Pro licence tokens are retired and are not part of recovery.
 
 ---
 
@@ -379,7 +344,7 @@ read the whole tenant's audit trail vs. only their own rows) key on the
 validated role instead of treating every fleet developer identically.
 
 Resolution precedence on the **hook surfaces** (`pre-tool-check.sh`,
-`post-tool-audit.sh` — mirrors the license-token discipline):
+`post-tool-audit.sh`):
 
 1. **`AXONFLOW_USER_TOKEN`** — set per developer via managed settings / MDM
    (fleet) or the shell profile (individual). Wins outright.
@@ -465,15 +430,15 @@ Beyond automatic hooks, the agent's MCP server exposes **15 tools** Cursor can i
 | `delete_override` | Revoke an active session override |
 | `list_overrides` | List active overrides scoped to the caller's tenant |
 
-### Tenant identity & tier capability (5 — V1 Plugin Pro)
+### Tenant identity & tier capability (5)
 
-| Tool | Free access | Pro access |
+| Tool | Free access | Hosted Starter access |
 |------|-------------|------------|
 | `axonflow_get_tenant_id` | Visible + callable — returns tenant_id, server-resolved tier, upgrade URL | Same |
-| `axonflow_list_pro_features` | Visible + callable — locked Pro feature list (5 differentiators + $9.99 / 90-day pricing) | Same |
-| `axonflow_request_approval` | Visible + 1 per rolling 7d | Unlimited |
-| `axonflow_create_tenant_policy` | Visible + 2 active max | Unlimited |
-| `axonflow_get_cost_estimate` | Filtered out of `tools/list` — Pro-only | Visible + callable |
+| `axonflow_list_hosted_starter_features` | Visible + callable — what Hosted Starter adds, as the server reports it (older servers name this tool `axonflow_list_pro_features`) | Same |
+| `axonflow_request_approval` | Visible + capped per rolling 7d | Higher cap (the server reports it via `axonflow_list_hosted_starter_features`) |
+| `axonflow_create_tenant_policy` | Visible + capped active count | Higher cap (the server reports it via `axonflow_list_hosted_starter_features`) |
+| `axonflow_get_cost_estimate` | Filtered out of `tools/list` — a Hosted Starter feature | Visible + callable |
 
 When a Free-tier cap is hit on these tools, the agent returns a structured upgrade envelope (same shape as the 429 daily-quota envelope) and the plugin surfaces the upgrade prompt to stderr — see [Free-tier limits and upgrade prompts](#free-tier-limits-and-upgrade-prompts).
 
@@ -483,14 +448,7 @@ See [Session Overrides](https://docs.getaxonflow.com/docs/governance/overrides/)
 
 ## Free-tier limits and upgrade prompts
 
-When the plugin's hooks hit a Free-tier cap (200 events/day, 2 active custom policies, 1 HITL approval per rolling 7d, or a Pro-only feature), the agent returns a structured upgrade envelope. The plugin parses it and prints a single-line nudge to stderr — for example:
-
-```
-[AxonFlow] Daily limit reached on Free tier (200 events). Pro raises this to 2,000/day. Resets at midnight UTC.
-[AxonFlow] Upgrade: https://buy.stripe.com/bJe28qbztcdVchjdkw8k800
-```
-
-The plugin also stamps a local back-off file from the response's `Retry-After` header so subsequent governed calls fall through immediately (no thundering herd against the agent) until the cap clears. The upgrade nudge is shown at most once per UTC day so it doesn't spam every hook.
+See [Free-tier limits and upgrade prompts](#free-tier-limits-and-upgrade-prompts) under [Upgrade to Hosted Starter](#upgrade-to-hosted-starter): the plugin prints the envelope's own wording, `Upgrade to Hosted Starter: <buy_url>` and `Compare plans: <compare_url>`, and backs off locally until the cap clears.
 
 ---
 

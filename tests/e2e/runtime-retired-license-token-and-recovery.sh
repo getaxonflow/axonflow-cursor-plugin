@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Runtime E2E for the V1 paid-tier wire-up (W4) — exercises both halves
-# of platform PR #1850 from the plugin side:
+# Runtime E2E for the plugin's credential wire-up, in two halves:
 #
-#   1. X-License-Token wiring. Drives pre-tool-check.sh and post-tool-audit.sh
-#      against a captured-request HTTP server and asserts the AXON-prefixed
-#      token is forwarded as an X-License-Token header on every governed
-#      agent call. Mocks the agent transport, NOT the plugin scripts —
-#      the request that hits the wire is the request the agent would see.
+#   1. Retired licence token. Plugin Pro is retired, so the plugin no longer
+#      sends X-License-Token. Drives pre-tool-check.sh and post-tool-audit.sh
+#      against a captured-request HTTP server with AXONFLOW_LICENSE_TOKEN set
+#      and a 0600 ~/.config/axonflow/license-token on disk, and asserts no
+#      governed agent call carries the header. Mocks the agent transport,
+#      NOT the plugin scripts — the request that hits the wire is the request
+#      the agent would see.
 #
 #   2. Recovery surface. Drives scripts/recover-credentials.sh against the
 #      same captured-request server, asserting the right HTTP shape is
@@ -24,15 +25,12 @@
 #     Hook scripts and CLI helpers are NOT IDE-mediated — they're shell
 #     processes the plugin invokes directly, which we can drive end-to-end
 #     in CI without a live Cursor window.
-#   - The full stack-against-Postgres flow is covered by
-#     axonflow-enterprise/runtime-e2e/v1_paid_tier/test.sh on the platform
-#     side. This test focuses on the plugin's contribution: sending the
-#     header, persisting the recovered credentials, and surfacing tier
-#     state to the user.
+#   - This test focuses on the plugin's contribution: never sending the
+#     retired header, and persisting the recovered credentials.
 #
 # Usage:
-#   ./tests/e2e/runtime-license-token-and-recovery.sh
-#   AGENT_URL=http://localhost:8080 ./tests/e2e/runtime-license-token-and-recovery.sh
+#   ./tests/e2e/runtime-retired-license-token-and-recovery.sh
+#   AGENT_URL=http://localhost:8080 ./tests/e2e/runtime-retired-license-token-and-recovery.sh
 
 set -uo pipefail
 
@@ -216,59 +214,56 @@ count_on_path() {
 }
 
 # ============================================================================
-# Part 1 — X-License-Token wiring
+# Part 1 — the retired Plugin Pro licence token never reaches the wire
 # ============================================================================
-echo "=== Part 1: X-License-Token wiring ==="
+# Plugin Pro is retired: the platform grants nothing for X-License-Token, so
+# the hooks must not send it even when AXONFLOW_LICENSE_TOKEN is set or a
+# 0600 ~/.config/axonflow/license-token is on disk. Each leg also asserts at
+# least one request WAS captured, so "zero headers" cannot pass vacuously.
+echo "=== Part 1: retired X-License-Token is never sent ==="
 
-# Reset capture between parts so each section's assertions are scoped.
 truncate -s 0 "$CAPTURE_FILE"
-
-# 1.1 — pre-tool-check.sh WITHOUT a token.
-echo "  1.1 pre-tool-check without AXONFLOW_LICENSE_TOKEN (free tier baseline)"
 NO_TOKEN_INPUT='{"tool_name":"Bash","tool_input":{"command":"echo benign"}}'
+total_requests() { wc -l < "$CAPTURE_FILE" | tr -d ' '; }
+
+# 1.1 — pre-tool-check.sh with no token at all (baseline).
+echo "  1.1 pre-tool-check without AXONFLOW_LICENSE_TOKEN (baseline)"
 NO_TOKEN_STDERR=$(echo "$NO_TOKEN_INPUT" | \
   AXONFLOW_ENDPOINT="$ENDPOINT" AXONFLOW_TELEMETRY=off DO_NOT_TRACK=1 \
   bash "$PLUGIN_DIR/scripts/pre-tool-check.sh" 2>&1 1>/dev/null)
-NO_TOKEN_REQUESTS_WITH_HEADER=$(count_with_header "x-license-token:")
-if [ "$NO_TOKEN_REQUESTS_WITH_HEADER" = "0" ]; then
-  pass "free-tier path sends no X-License-Token header"
+if [ "$(total_requests)" -ge 1 ] && [ "$(count_with_header "x-license-token:")" = "0" ]; then
+  pass "baseline: $(total_requests) request(s) captured, none with X-License-Token"
 else
-  fail "free-tier path leaked $NO_TOKEN_REQUESTS_WITH_HEADER X-License-Token header(s)"
-fi
-if echo "$NO_TOKEN_STDERR" | grep -q "Pro tier active"; then
-  fail "free-tier canary should NOT advertise 'Pro tier active'"
-else
-  pass "free-tier canary correctly omits 'Pro tier active'"
+  fail "baseline: requests=$(total_requests), with X-License-Token=$(count_with_header "x-license-token:")"
 fi
 
-# 1.2 — pre-tool-check.sh WITH AXONFLOW_LICENSE_TOKEN env var.
-echo "  1.2 pre-tool-check with AXONFLOW_LICENSE_TOKEN env"
+# 1.2 — pre-tool-check.sh with AXONFLOW_LICENSE_TOKEN in the env.
+echo "  1.2 pre-tool-check with AXONFLOW_LICENSE_TOKEN env: token ignored"
 truncate -s 0 "$CAPTURE_FILE"
 TEST_TOKEN="AXON-runtimeenv1.runtimeenv1.runtimeenv1"
 ENV_STDERR=$(echo "$NO_TOKEN_INPUT" | \
   AXONFLOW_ENDPOINT="$ENDPOINT" AXONFLOW_LICENSE_TOKEN="$TEST_TOKEN" \
   AXONFLOW_TELEMETRY=off DO_NOT_TRACK=1 \
   bash "$PLUGIN_DIR/scripts/pre-tool-check.sh" 2>&1 1>/dev/null)
-ENV_REQUESTS_WITH_HEADER=$(count_with_header "x-license-token: $TEST_TOKEN")
-if [ "$ENV_REQUESTS_WITH_HEADER" -ge "1" ]; then
-  pass "env-sourced license token forwarded as X-License-Token (count=$ENV_REQUESTS_WITH_HEADER)"
+if [ "$(total_requests)" -ge 1 ] && [ "$(count_with_header "x-license-token:")" = "0" ]; then
+  pass "env token: $(total_requests) request(s) captured, none with X-License-Token"
 else
-  fail "env-sourced license token did NOT reach the wire (count=0)"
-  echo "    captured headers:"
+  fail "env token: requests=$(total_requests), with X-License-Token=$(count_with_header "x-license-token:")"
   jq -c '.headers' < "$CAPTURE_FILE" | sed 's/^/      /'
 fi
 if echo "$ENV_STDERR" | grep -q "Pro tier active"; then
-  pass "Pro-tier canary surfaced on stderr"
+  fail "env token: canary still advertises 'Pro tier active'"
 else
-  fail "Pro-tier canary missing from stderr"
-  echo "    stderr: $ENV_STDERR"
+  pass "env token: canary has no 'Pro tier active'"
+fi
+if echo "$ENV_STDERR" | grep -qF "$TEST_TOKEN"; then
+  fail "env token: the token value appeared on stderr"
+else
+  pass "env token: the token value never appears on stderr"
 fi
 
-# 1.3 — pre-tool-check.sh with a token persisted in plugin config (the
-# natural Cursor surface — we discovered the existing 0700 ~/.config/axonflow
-# directory and the 0600 try-registration.json convention; persist the
-# license-token alongside it).
-echo "  1.3 pre-tool-check with token persisted in ~/.config/axonflow/license-token"
+# 1.3 — pre-tool-check.sh with a 0600 token file on disk.
+echo "  1.3 pre-tool-check with ~/.config/axonflow/license-token (0600): file ignored"
 truncate -s 0 "$CAPTURE_FILE"
 mkdir -p "$HOME/.config/axonflow"
 chmod 0700 "$HOME/.config/axonflow"
@@ -279,58 +274,24 @@ FILE_STDERR=$(echo "$NO_TOKEN_INPUT" | \
   AXONFLOW_ENDPOINT="$ENDPOINT" \
   AXONFLOW_TELEMETRY=off DO_NOT_TRACK=1 \
   bash "$PLUGIN_DIR/scripts/pre-tool-check.sh" 2>&1 1>/dev/null)
-FILE_REQUESTS_WITH_HEADER=$(count_with_header "x-license-token: $FILE_TOKEN")
-if [ "$FILE_REQUESTS_WITH_HEADER" -ge "1" ]; then
-  pass "file-sourced license token forwarded as X-License-Token (count=$FILE_REQUESTS_WITH_HEADER)"
+if [ "$(total_requests)" -ge 1 ] && [ "$(count_with_header "x-license-token:")" = "0" ]; then
+  pass "file token: $(total_requests) request(s) captured, none with X-License-Token"
 else
-  fail "file-sourced license token did NOT reach the wire"
-  echo "    captured: $(jq -c '.headers' < "$CAPTURE_FILE")"
+  fail "file token: requests=$(total_requests), with X-License-Token=$(count_with_header "x-license-token:")"
 fi
 if echo "$FILE_STDERR" | grep -q "Pro tier active"; then
-  pass "Pro-tier canary surfaced when token came from file"
+  fail "file token: canary still advertises 'Pro tier active'"
 else
-  fail "Pro-tier canary missing when token came from file"
+  pass "file token: canary has no 'Pro tier active'"
+fi
+if [ -f "$HOME/.config/axonflow/license-token" ]; then
+  pass "file token: the user's file is left in place"
+else
+  fail "file token: the user's file was removed"
 fi
 
-# 1.4 — env wins over file when both are set.
-echo "  1.4 env-supplied token wins over file-supplied token"
-truncate -s 0 "$CAPTURE_FILE"
-echo "$NO_TOKEN_INPUT" | \
-  AXONFLOW_ENDPOINT="$ENDPOINT" AXONFLOW_LICENSE_TOKEN="$TEST_TOKEN" \
-  AXONFLOW_TELEMETRY=off DO_NOT_TRACK=1 \
-  bash "$PLUGIN_DIR/scripts/pre-tool-check.sh" >/dev/null 2>&1
-ENV_WINS=$(count_with_header "x-license-token: $TEST_TOKEN")
-FILE_LEAKED=$(count_with_header "x-license-token: $FILE_TOKEN")
-if [ "$ENV_WINS" -ge "1" ] && [ "$FILE_LEAKED" = "0" ]; then
-  pass "env token wins (env count=$ENV_WINS, file leak=$FILE_LEAKED)"
-else
-  fail "env-vs-file precedence broken (env=$ENV_WINS, file=$FILE_LEAKED)"
-fi
-
-# 1.5 — file with unsafe (0644) permissions is refused.
-echo "  1.5 file with unsafe permissions (0644) is refused, not loaded"
-truncate -s 0 "$CAPTURE_FILE"
-chmod 0644 "$HOME/.config/axonflow/license-token"
-UNSAFE_STDERR=$(echo "$NO_TOKEN_INPUT" | \
-  AXONFLOW_ENDPOINT="$ENDPOINT" \
-  AXONFLOW_TELEMETRY=off DO_NOT_TRACK=1 \
-  bash "$PLUGIN_DIR/scripts/pre-tool-check.sh" 2>&1 1>/dev/null)
-UNSAFE_HEADER_LEAK=$(count_with_header "x-license-token:")
-if [ "$UNSAFE_HEADER_LEAK" = "0" ]; then
-  pass "unsafe-mode file not loaded (no X-License-Token sent)"
-else
-  fail "unsafe-mode file was loaded anyway (count=$UNSAFE_HEADER_LEAK)"
-fi
-if echo "$UNSAFE_STDERR" | grep -q "unsafe permissions"; then
-  pass "unsafe-mode file produced clear stderr warning"
-else
-  fail "unsafe-mode file silently ignored — no warning"
-fi
-# Restore for downstream tests.
-chmod 0600 "$HOME/.config/axonflow/license-token"
-
-# 1.6 — post-tool-audit.sh also forwards the header.
-echo "  1.6 post-tool-audit.sh forwards X-License-Token (audit must be tier-aware too)"
+# 1.4 — post-tool-audit.sh with the token in env and on disk.
+echo "  1.4 post-tool-audit.sh with env + file token: token ignored"
 truncate -s 0 "$CAPTURE_FILE"
 POST_INPUT='{"tool_name":"Bash","tool_input":{"command":"echo hi"},"tool_response":{"stdout":"hi","exitCode":0}}'
 echo "$POST_INPUT" | \
@@ -338,13 +299,14 @@ echo "$POST_INPUT" | \
   AXONFLOW_TELEMETRY=off DO_NOT_TRACK=1 \
   bash "$PLUGIN_DIR/scripts/post-tool-audit.sh" >/dev/null 2>&1
 # post-tool-audit fires the audit write in the background; give it a moment.
-sleep 0.5
-POST_REQUESTS_WITH_HEADER=$(count_with_header "x-license-token: $TEST_TOKEN")
-if [ "$POST_REQUESTS_WITH_HEADER" -ge "1" ]; then
-  pass "post-tool-audit forwarded X-License-Token (count=$POST_REQUESTS_WITH_HEADER)"
+for _ in $(seq 1 20); do
+  [ "$(total_requests)" -ge 1 ] && break
+  sleep 0.1
+done
+if [ "$(total_requests)" -ge 1 ] && [ "$(count_with_header "x-license-token:")" = "0" ]; then
+  pass "post-tool-audit: $(total_requests) request(s) captured, none with X-License-Token"
 else
-  fail "post-tool-audit did NOT forward X-License-Token"
-  echo "    captured: $(jq -c '.headers' < "$CAPTURE_FILE")"
+  fail "post-tool-audit: requests=$(total_requests), with X-License-Token=$(count_with_header "x-license-token:")"
 fi
 
 # Tear down the file token so Part 2 starts from a clean state.
@@ -487,5 +449,5 @@ if [ "$FAIL" -gt 0 ]; then
   exit 1
 fi
 echo
-echo "PASS: V1 paid-tier wire-up runtime test — X-License-Token + recovery surface verified end-to-end"
+echo "PASS: retired licence-token + recovery runtime test — no X-License-Token on the wire, recovery surface verified end-to-end"
 exit 0

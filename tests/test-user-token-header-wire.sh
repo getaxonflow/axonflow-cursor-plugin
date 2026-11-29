@@ -204,7 +204,7 @@ if any_captured_has_token_key; then
 else
   pass "pre-tool-check.sh omits X-User-Token when unconfigured"
 fi
-UNEXPECTED="$(jq -s '[.[] | .headers | keys[]] | unique - ["Accept","Accept-Encoding","Content-Length","Content-Type","Expect","Host","User-Agent","X-Axonflow-Client","X-License-Token","Authorization"]' "$CAP")"
+UNEXPECTED="$(jq -s '[.[] | .headers | keys[]] | unique - ["Accept","Accept-Encoding","Content-Length","Content-Type","Expect","Host","User-Agent","X-Axonflow-Client","Authorization"]' "$CAP")"
 if [ "$UNEXPECTED" = "[]" ]; then
   pass "unconfigured pre-tool-check.sh header set has no new headers (byte-identical to 1.5.x)"
 else

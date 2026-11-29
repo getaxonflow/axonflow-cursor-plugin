@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# V1 Plugin Pro MCP-tools-invocable runtime proof for the Cursor plugin.
+# MCP-tools-invocable runtime proof (tenant identity + tier tools) for the Cursor plugin.
 #
 # Drives the SAME wire path Cursor IDE uses (the plugin's mcp.json
 # pointed at the agent's /api/v1/mcp-server endpoint, with the same
@@ -11,10 +11,10 @@
 # plugin's MCP wire shape, real agent on prod (Community SaaS), real
 # registered tenant. No fixtures.
 #
-# The 5 V1 Pro MCP tools per PRD §V1:
+# The 5 tenant identity and tier MCP tools:
 #
-#   1. axonflow_list_pro_features        Free callable, returns 5 differentiators + buy_url
-#   2. axonflow_get_cost_estimate        Pro-only — HIDDEN from Free tools/list, but if invoked
+#   1. axonflow_list_hosted_starter_features  Free callable, returns plan "Hosted Starter"
+#   2. axonflow_get_cost_estimate        Hosted Starter only — HIDDEN from Free tools/list, but if invoked
 #                                        by name returns envelope (isError:true, feature_pro_only)
 #   3. axonflow_request_approval         Free 1/7d quota, returns approval_id non-empty on first call
 #   4. axonflow_create_tenant_policy     Free 2-active max, returns policy_id non-empty
@@ -178,29 +178,25 @@ call_tool() {
   echo "  $tool: $(wc -c <"$out_file") bytes captured"
 }
 
-# Test 1 — list_pro_features (Free callable, must return 5 differentiators)
+# Test 1 — list_hosted_starter_features (Free callable; the retired
+# axonflow_list_pro_features name is an unlisted deprecated alias)
 echo
-echo "================ tool 1: axonflow_list_pro_features ================"
-call_tool "axonflow_list_pro_features" "{}"
-LIST_BODY=$(jq -r '.result.content[0].text // empty' "$EVIDENCE/axonflow_list_pro_features.json")
+echo "================ tool 1: axonflow_list_hosted_starter_features ================"
+call_tool "axonflow_list_hosted_starter_features" "{}"
+LIST_BODY=$(jq -r '.result.content[0].text // empty' "$EVIDENCE/axonflow_list_hosted_starter_features.json")
 LIST_SUCCESS=$(echo "$LIST_BODY" | jq -r '.success // empty' 2>/dev/null)
 if [ "$LIST_SUCCESS" != "true" ]; then
-  fail "axonflow_list_pro_features: missing 'success: true' (axonflow-enterprise#1989)"
+  fail "axonflow_list_hosted_starter_features: missing 'success: true' (axonflow-enterprise#1989)"
 fi
-if ! echo "$LIST_BODY" | grep -qF 'differentiators'; then
-  fail "axonflow_list_pro_features: missing 'differentiators'"
+if [ "$(echo "$LIST_BODY" | jq -r '.tier // empty' 2>/dev/null)" != "HostedStarter" ]; then
+  fail "axonflow_list_hosted_starter_features: tier is not 'HostedStarter'"
 fi
-DIFF_COUNT=$(echo "$LIST_BODY" | jq -r '.differentiators | length // 0' 2>/dev/null)
-if [ "$DIFF_COUNT" != "5" ]; then
-  fail "axonflow_list_pro_features: differentiators length = $DIFF_COUNT (want 5)"
+if [ "$(echo "$LIST_BODY" | jq -r '.plan // empty' 2>/dev/null)" != "Hosted Starter" ]; then
+  fail "axonflow_list_hosted_starter_features: plan is not 'Hosted Starter'"
 fi
-PRICE=$(echo "$LIST_BODY" | jq -r '.pricing.price_usd // empty' 2>/dev/null)
-if [ "$PRICE" != "9.99" ]; then
-  fail "axonflow_list_pro_features: pricing.price_usd = '$PRICE' (want 9.99)"
-fi
-[ "$PASS" = "true" ] && echo "  axonflow_list_pro_features: success:true + 5 differentiators + 9.99 ✓"
+[ "$PASS" = "true" ] && echo "  axonflow_list_hosted_starter_features: success:true + plan Hosted Starter ✓"
 
-# Test 2 — get_cost_estimate (Pro-only)
+# Test 2 — get_cost_estimate (a Hosted Starter feature)
 # Two-part assertion:
 #   (a) HIDDEN from tools/list (the agent gates the Free advertisement).
 #   (b) When invoked-by-name anyway (as Cursor's IDE LLM does when
@@ -223,8 +219,8 @@ fi
 if ! echo "$COST_BODY" | grep -qF 'feature_pro_only'; then
   fail "axonflow_get_cost_estimate (forced call): body missing 'feature_pro_only' limit_type"
 fi
-if ! echo "$COST_BODY" | grep -qF 'buy.stripe.com/bJe28qbztcdVchjdkw8k800'; then
-  fail "axonflow_get_cost_estimate (forced call): body missing locked V1 buy URL"
+if ! echo "$COST_BODY" | grep -qF 'getaxonflow.com/pricing'; then
+  fail "axonflow_get_cost_estimate (forced call): body missing the pricing buy URL"
 fi
 [ "$COST_IS_ERR" = "true" ] && echo "  axonflow_get_cost_estimate (forced call): isError + feature_pro_only envelope ✓"
 
@@ -297,7 +293,7 @@ fi
 
 {
   echo
-  echo "Cursor V1 Plugin Pro MCP-tools-invocable runtime proof — $UTC_TS"
+  echo "Cursor MCP-tools-invocable runtime proof — $UTC_TS"
   echo "AGENT_URL=$AGENT_URL"
   echo "X-Axonflow-Client=$CLIENT_HEADER"
   echo "TENANT=$TENANT"
@@ -306,7 +302,7 @@ fi
 
 if $PASS; then
   echo
-  echo "PASS — Cursor's MCP wire path can invoke all 5 V1 Pro MCP tools end-to-end"
+  echo "PASS — Cursor's MCP wire path can invoke all 5 tenant/tier MCP tools end-to-end"
   exit 0
 else
   echo

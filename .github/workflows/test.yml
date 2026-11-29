@@ -70,8 +70,11 @@ jobs:
       - name: Run status-output terminology assertion (client_id label)
         run: bash tests/test-status-client-id-label.sh
 
-      - name: Run V1 paid-tier wireup runtime test (X-License-Token + recovery)
-        run: bash tests/e2e/runtime-license-token-and-recovery.sh
+      - name: Run retired licence-token + recovery runtime test (no X-License-Token on the wire)
+        run: bash tests/e2e/runtime-retired-license-token-and-recovery.sh
+
+      - name: Run retired licence-token MCP header test (mcp.json + mcp-auth-headers.sh)
+        run: bash tests/test-no-license-token-header.sh
 
       # #3619. Two steps on purpose: the matrix asserts the behaviour, the gate
       # asserts the matrix can actually go red. A green matrix alone would not

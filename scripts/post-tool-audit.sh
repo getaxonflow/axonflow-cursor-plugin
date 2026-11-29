@@ -41,33 +41,12 @@ if [ "$AXONFLOW_MODE" = "community-saas" ] && [ -z "$AUTH" ]; then
   exit 0
 fi
 
-# Plugin-claimed Pro license token (W4 paid tier, ADR-049). Same env-then-file
-# resolution as pre-tool-check.sh so audit writes carry the same tier context
-# as the policy check that preceded them. Without this, the agent would tag
-# audit rows from a Pro user with the free-tier retention/quota.
-LICENSE_TOKEN="${AXONFLOW_LICENSE_TOKEN:-}"
-LICENSE_TOKEN_FILE="${HOME}/.config/axonflow/license-token"
-if [ -z "$LICENSE_TOKEN" ] && [ -f "$LICENSE_TOKEN_FILE" ]; then
-  TOK_MODE=$(stat -c %a "$LICENSE_TOKEN_FILE" 2>/dev/null) || TOK_MODE=""
-  case "$TOK_MODE" in
-    ''|*[!0-9]*) TOK_MODE=$(stat -f %Lp "$LICENSE_TOKEN_FILE" 2>/dev/null) || TOK_MODE="" ;;
-  esac
-  case "$TOK_MODE" in
-    ''|*[!0-9]*) TOK_MODE="" ;;
-  esac
-  if [ "$TOK_MODE" = "600" ] || [ "$TOK_MODE" = "0600" ]; then
-    LICENSE_TOKEN=$(tr -d '\r\n' < "$LICENSE_TOKEN_FILE" 2>/dev/null || echo "")
-  fi
-  # Permission warning is intentionally only emitted by pre-tool-check.sh —
-  # post-tool-audit.sh runs once per tool call and we don't want to spam.
-fi
-
 # ADR-050 §4: X-Axonflow-Client identifies the calling plugin so the agent
 # can derive request scope (plugin) and validate against the token's aud.scope.
 # shellcheck disable=SC1091
 . "${SCRIPT_DIR}/client-header.sh"
 
-# V1 Plugin Pro upgrade-prompt envelope handling (umbrella
+# Upgrade-prompt envelope handling (umbrella
 # axonflow-enterprise#1958).
 # shellcheck disable=SC1091
 . "${SCRIPT_DIR}/upgrade-prompt.sh"
@@ -106,9 +85,6 @@ AUTH_HEADER+=(-H "X-Axonflow-Client: ${AXONFLOW_CLIENT_HEADER}")
 . "${SCRIPT_DIR}/pep-handshake.sh"
 if [ -n "${AXONFLOW_PEP_HANDSHAKE:-}" ]; then
   AUTH_HEADER+=(-H "X-Axonflow-PEP-Handshake: ${AXONFLOW_PEP_HANDSHAKE}")
-fi
-if [ -n "$LICENSE_TOKEN" ]; then
-  AUTH_HEADER+=(-H "X-License-Token: $LICENSE_TOKEN")
 fi
 
 # Per-user authorization token (axonflow-enterprise#2943, epic #2919) —
@@ -236,7 +212,7 @@ if [ -n "$OUTPUT_TEXT" ] && [ "$OUTPUT_TEXT" != "null" ]; then
         }
       }')" 2>/dev/null) || SCAN_HTTP=""
 
-  # V1 Plugin Pro: stamp throttle + show the upgrade prompt on envelope
+  # Upgrade envelope: stamp throttle + show the upgrade prompt on envelope
   # responses, and tell the model the output could not be checked.
   if axonflow_handle_envelope_response "$SCAN_HTTP" "$SCAN_BODY" "$SCAN_HEADERS"; then
     axonflow_post_alert "$AXONFLOW_LIMIT_POST_ALERT"

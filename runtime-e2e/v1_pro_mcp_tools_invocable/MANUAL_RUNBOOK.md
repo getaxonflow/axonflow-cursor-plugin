@@ -1,7 +1,7 @@
 # Manual runbook — Cursor IDE 5-tool drive
 
 Used for one-time GUI-side verification when releasing a new
-cursor-plugin version that touches the V1 Pro MCP tool surface.
+cursor-plugin version that touches the tenant identity and tier MCP tool surface.
 Captured screenshots land under
 `EVIDENCE/<utc-ts>/cursor-ide-companion-drive/`. The
 automated wire-level test (`test.sh`) is the canonical CI gate; this
@@ -44,9 +44,9 @@ actually surfaces and dispatches the 5 tools.
    osascript -e 'tell application "Cursor" to quit'
    ```
 
-4. **Move any stale Pro-tier license token aside.** A token with a
-   different tenant_id from the current Basic-auth tenant will be
-   rejected by the agent's PluginClaimMiddleware:
+4. **Move any stale Plugin Pro licence token aside.** This plugin no
+   longer sends it (Plugin Pro is retired), but an older plugin build
+   would, and a token for a different tenant_id would then be rejected:
    ```bash
    mv ~/.config/axonflow/license-token.json /tmp/license-token-bak.json 2>/dev/null
    ```
@@ -65,18 +65,18 @@ actually surfaces and dispatches the 5 tools.
    prompts per-tool and the run becomes "click 5 dialogs":
    - In the chat input, click the ⚙️ icon, choose
      **Auto-run for this conversation**, and tick all 5 axonflow
-     tools (`axonflow_list_pro_features`,
+     tools (`axonflow_list_hosted_starter_features`,
      `axonflow_get_cost_estimate`, `axonflow_request_approval`,
      `axonflow_create_tenant_policy`, `axonflow_get_tenant_id`).
    - Confirm the allowlist by sending one trivial probe (e.g. ask
-     for `axonflow_list_pro_features`) and observe NO approval
+     for `axonflow_list_hosted_starter_features`) and observe NO approval
      dialog appears.
 
 8. **Send the 5-tool prompt:**
    ```
    Use the AxonFlow MCP server (axonflow) to call EXACTLY these 5 tools, one at a time. Do not call any other tools, do not run any bash commands. After each tool call, print one line "TOOL_OK <name>" or "TOOL_FAIL <name>".
 
-   1. axonflow_list_pro_features with arguments {}
+   1. axonflow_list_hosted_starter_features with arguments {}
    2. axonflow_get_cost_estimate with arguments {"plan":"runtime-e2e probe"}
    3. axonflow_request_approval with arguments {"original_query":"runtime-e2e probe","request_type":"shell_command","trigger_reason":"runtime_e2e_test","severity":"low"}
    4. axonflow_create_tenant_policy with arguments {"name":"runtime-e2e-cursor","description":"runtime-e2e probe","connector_type":"cursor.Bash","pattern":"axonflow-runtime-e2e-marker","action":"warn"}
@@ -111,11 +111,11 @@ actually invoked that MCP tool. The `TOOL_OK` / `TOOL_FAIL` lines
 that follow are the **model's** judgment of the response body, not
 the wire success/failure:
 
-- `TOOL_OK axonflow_list_pro_features` — model saw a structured
+- `TOOL_OK axonflow_list_hosted_starter_features` — model saw a structured
   feature list, judged success.
 - `TOOL_FAIL axonflow_get_cost_estimate` — model saw `isError:true`
   on the V1 paywall envelope, judged failure. **Expected** —
-  matches the locked Pro-only contract.
+  matches the paid-tier-only contract.
 - `TOOL_FAIL axonflow_request_approval` (sometimes) — model can
   judge `status:pending` as failure even though the tool itself
   succeeded with a non-empty `approval_id`. The wire-level test in

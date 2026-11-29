@@ -1,20 +1,16 @@
 # MCP-session header injection (cursor#47)
 
 Verifies that Cursor's MCP-session traffic to the AxonFlow agent carries
-`X-Axonflow-Client: cursor-plugin/<version>` and (when set)
-`X-License-Token: ${AXONFLOW_LICENSE_TOKEN}`.
+`X-Axonflow-Client: cursor-plugin/<version>`. (Plugin Pro is retired; the
+`X-License-Token` header the plugin once declared here is gone.)
 
 ## What this asserts
 
 Cursor reads the project's `.cursor/mcp.json` and, on first activation
 of the MCP server, sends an HTTP request to the URL with the configured
-`headers`. The plugin's shipped `mcp.json` declares both header names so
-Cursor injects them on every MCP-session request.
-
-Without this, Pro-tier customers using Cursor's MCP path get Free-tier
-enforcement (the per-call hooks still cover actual policy enforcement,
-but the agent's tool-discovery response uses the Free-tier tool list,
-so Pro-only tools never appear in the MCP-session tool inventory).
+`headers`. The plugin's shipped `mcp.json` declares the client header so
+Cursor injects it on every MCP-session request, and the agent can
+attribute MCP-session traffic to the plugin and its version.
 
 ## Prereqs
 
@@ -29,8 +25,6 @@ so Pro-only tools never appear in the MCP-session tool inventory).
 
 ```bash
 export AXONFLOW_ENDPOINT=http://localhost:8181
-# Optional: set Pro-tier token
-# export AXONFLOW_LICENSE_TOKEN=AXON-...
 ./test.sh
 ```
 

@@ -79,14 +79,10 @@ bash "$PLUGIN_DIR/tests/test-hosted-e2e-observer.sh" >"$LOG_DIR/hosted-e2e-obser
 
 # 2b. Status-script smoke. Drives status.sh against an isolated $HOME so it
 # never touches the developer's real ~/.config/axonflow. Asserts:
-#   - tenant_id from try-registration.json renders into output
-#   - "tier Free (no Pro license configured)" when no AXONFLOW_LICENSE_TOKEN
-#     env is set
-#   - "tier Pro (expires YYYY-MM-DD, N days remaining)" when a Pro-active
-#     token is set (V1 SaaS Plugin Pro tier-expiry surface parity)
-#   - "tier Free (Pro expired YYYY-MM-DD — visit ... to renew)" when the
-#     token is on disk but its `exp` is in the past
-#   - the FULL token never appears in stdout (the codex#41 regression)
+#   - client_id from try-registration.json renders into output
+#   - the tier line defers to the server and names no Pro, Stripe or price
+#   - a leftover Plugin Pro token (env or file) is noted once as retired,
+#     never printed, and the file is left in place
 #   - recovery hint surfaces when the registration file is missing
 STATUS_HOME=$(mktemp -d 2>/dev/null || mktemp -d -t status-home)
 mkdir -p "$STATUS_HOME/.config/axonflow"
@@ -96,77 +92,53 @@ cat > "$STATUS_HOME/.config/axonflow/try-registration.json" <<'EOJ'
 EOJ
 chmod 0600 "$STATUS_HOME/.config/axonflow/try-registration.json"
 
-# Helper: mint a structurally-valid AXON- token whose JWT payload contains
-# a given exp (unix epoch). Signature is a placeholder — status.sh only
-# parses, never validates. base64url with padding stripped, per RFC 7515.
-mint_axon_jwt() {
-  local exp_epoch="$1"
-  local hdr
-  hdr=$(printf '%s' '{"alg":"EdDSA","typ":"JWT"}' | base64 | tr '+/' '-_' | tr -d '=')
-  local payload
-  payload=$(printf '{"sub":"smoke","exp":%s}' "$exp_epoch" | base64 | tr '+/' '-_' | tr -d '=')
-  # Pad signature so the whole token is comfortably long; status doesn't
-  # gate on length but readers expect ~real-token shape.
-  local sig="placeholder-signature-padding-padding-padding-padding-padding-pa"
-  printf 'AXON-%s.%s.%s' "$hdr" "$payload" "$sig"
-}
-
-# Free-tier path: no env token, expect "Free (no Pro license configured)"
-# + client_id surfaced (v1.5.0: label is client_id, on-disk JSON key
-# stays tenant_id for file-format compat — see CHANGELOG v1.5.0).
-FREE_OUT=$(HOME="$STATUS_HOME" AXONFLOW_TELEMETRY=off bash "$STAGE_DIR/scripts/status.sh" 2>&1)
+# No token anywhere (v1.5.0: label is client_id, on-disk JSON key stays
+# tenant_id for file-format compat — see CHANGELOG v1.5.0).
+FREE_OUT=$(env -u AXONFLOW_LICENSE_TOKEN HOME="$STATUS_HOME" AXONFLOW_TELEMETRY=off bash "$STAGE_DIR/scripts/status.sh" 2>&1)
 if echo "$FREE_OUT" | grep -q "client_id:[[:space:]]*cs_smoke-tenant-xyz"; then
   pass "status.sh surfaces client_id from try-registration.json"
 else
   fail "status.sh missing client_id; output: $FREE_OUT"
 fi
-if echo "$FREE_OUT" | grep -qE "tier[[:space:]]+Free \(no Pro license configured\)"; then
-  pass "status.sh Free-tier line shape (no Pro license configured)"
+if echo "$FREE_OUT" | grep -qE "tier[[:space:]]+resolved by the AxonFlow server"; then
+  pass "status.sh tier line defers to the server"
 else
-  fail "status.sh did not report Free tier; output: $FREE_OUT"
+  fail "status.sh tier line missing expected shape; output: $FREE_OUT"
+fi
+if echo "$FREE_OUT" | grep -q "Hosted Starter"; then
+  pass "status.sh names Hosted Starter as the paid plan"
+else
+  fail "status.sh missing Hosted Starter pointer; output: $FREE_OUT"
+fi
+if echo "$FREE_OUT" | grep -qE 'license token|retired licence token|Stripe|9\.99|(^|[^A-Za-z])Pro([^A-Za-z]|$)'; then
+  fail "status.sh mentions a licence token, Stripe, a price or Pro with no token present: $FREE_OUT"
+else
+  pass "status.sh has no licence-token, Stripe, price or Pro line"
 fi
 
-# Pro-tier ACTIVE path: mint a token with exp ~30 days in the future.
-# Expect "tier Pro (expires YYYY-MM-DD, N days remaining)" + redacted last-4.
-PRO_EXP=$(( $(date -u +%s) + 30 * 86400 ))
-PRO_TOKEN=$(mint_axon_jwt "$PRO_EXP")
-PRO_OUT=$(HOME="$STATUS_HOME" AXONFLOW_TELEMETRY=off \
-  AXONFLOW_LICENSE_TOKEN="$PRO_TOKEN" \
+# Leftover token in env and on disk.
+OLD_TOKEN="AXON-smoke-retired-token-padding-padding-padding-ZZZZ"
+printf '%s' "$OLD_TOKEN" > "$STATUS_HOME/.config/axonflow/license-token"
+chmod 0600 "$STATUS_HOME/.config/axonflow/license-token"
+OLD_OUT=$(HOME="$STATUS_HOME" AXONFLOW_TELEMETRY=off \
+  AXONFLOW_LICENSE_TOKEN="$OLD_TOKEN" \
   bash "$STAGE_DIR/scripts/status.sh" 2>&1)
-if echo "$PRO_OUT" | grep -qE "tier[[:space:]]+Pro \(expires [0-9]{4}-[0-9]{2}-[0-9]{2}, [0-9]+ days remaining\)"; then
-  pass "status.sh Pro-active line shape (expires YYYY-MM-DD, N days remaining)"
+if [ "$(echo "$OLD_OUT" | grep -c 'retired licence token')" = "1" ]; then
+  pass "status.sh says once that a leftover licence token is retired"
 else
-  fail "status.sh did not report Pro-active line; output: $PRO_OUT"
+  fail "status.sh retired-token note missing or repeated; output: $OLD_OUT"
 fi
-PRO_TAIL4="${PRO_TOKEN: -4}"
-if echo "$PRO_OUT" | grep -qF "AXON-...${PRO_TAIL4}"; then
-  pass "status.sh emits AXON-...XXXX redaction with last-4 chars"
+if echo "$OLD_OUT" | grep -qF "$OLD_TOKEN"; then
+  fail "status.sh printed the leftover token value"
 else
-  fail "status.sh missing last-4 redaction; output: $PRO_OUT"
+  pass "status.sh never prints the leftover token value"
 fi
-if echo "$PRO_OUT" | grep -qF "$PRO_TOKEN"; then
-  fail "status.sh LEAKED full license token to stdout: $PRO_OUT"
+if [ -f "$STATUS_HOME/.config/axonflow/license-token" ]; then
+  pass "status.sh leaves the license-token file in place"
 else
-  pass "status.sh does not leak full license token"
+  fail "status.sh removed the license-token file"
 fi
-
-# Pro-tier EXPIRED path: mint a token with exp ~365 days in the past.
-# Expect "tier Free (Pro expired YYYY-MM-DD — visit ... to renew)".
-EXPIRED_EXP=$(( $(date -u +%s) - 365 * 86400 ))
-EXPIRED_TOKEN=$(mint_axon_jwt "$EXPIRED_EXP")
-EXPIRED_OUT=$(HOME="$STATUS_HOME" AXONFLOW_TELEMETRY=off \
-  AXONFLOW_LICENSE_TOKEN="$EXPIRED_TOKEN" \
-  bash "$STAGE_DIR/scripts/status.sh" 2>&1)
-if echo "$EXPIRED_OUT" | grep -qE "tier[[:space:]]+Free \(Pro expired [0-9]{4}-[0-9]{2}-[0-9]{2} — visit https?://[^ ]+ to renew\)"; then
-  pass "status.sh Pro-expired line shape (Pro expired YYYY-MM-DD — visit ... to renew)"
-else
-  fail "status.sh did not report Pro-expired line; output: $EXPIRED_OUT"
-fi
-if echo "$EXPIRED_OUT" | grep -qF "$EXPIRED_TOKEN"; then
-  fail "status.sh LEAKED expired token to stdout"
-else
-  pass "status.sh redacts expired token"
-fi
+rm -f "$STATUS_HOME/.config/axonflow/license-token"
 
 # Missing-registration path: hint should reference the recovery script.
 rm -f "$STATUS_HOME/.config/axonflow/try-registration.json"

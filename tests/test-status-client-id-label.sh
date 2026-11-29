@@ -50,7 +50,6 @@ run_status() {
   AXONFLOW_CONFIG_DIR="$CONFIG_DIR" \
   AXONFLOW_ENDPOINT="" \
   AXONFLOW_AUTH="" \
-  AXONFLOW_LICENSE_TOKEN="" \
   HOME="$TMP_HOME" \
   bash "$STATUS_SCRIPT" 2>/dev/null
 }
@@ -108,13 +107,15 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# Assertion 5: upgrade hint references the new label and bridges to the
-# Stripe form's still-legacy label.
-if printf '%s\n' "$OUT" | grep -qF "copy your client_id"; then
-  echo "PASS: upgrade hint uses 'client_id' terminology"
+# Assertion 5: the upgrade hint names Hosted Starter (bought in the AxonFlow
+# portal), not the retired Plugin Pro Stripe checkout that needed a pasted
+# client_id.
+if printf '%s\n' "$OUT" | grep -qF "Hosted Starter" && ! printf '%s\n' "$OUT" | grep -qiE 'stripe|copy your client_id'; then
+  echo "PASS: upgrade hint names Hosted Starter, no Stripe client_id paste"
   PASS=$((PASS + 1))
 else
-  echo "FAIL: upgrade hint missing 'copy your client_id' phrasing"
+  echo "FAIL: upgrade hint should name Hosted Starter and drop the Stripe client_id paste"
+  printf '%s\n' "$OUT"
   FAIL=$((FAIL + 1))
 fi
 
