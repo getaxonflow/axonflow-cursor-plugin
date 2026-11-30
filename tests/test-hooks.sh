@@ -48,6 +48,17 @@ assert_contains() {
     fi
 }
 
+assert_not_contains() {
+    local desc="$1" haystack="$2" needle="$3"
+    if echo "$haystack" | grep -qF "$needle"; then
+        echo "  FAIL: $desc (did not expect '$needle' in output)"
+        ((FAIL++)) || true
+    else
+        echo "  PASS: $desc"
+        ((PASS++)) || true
+    fi
+}
+
 assert_empty() {
     local desc="$1" actual="$2"
     if [ -z "$actual" ]; then
@@ -480,7 +491,8 @@ for trig in LIMIT_ENVELOPE_RESULT RESULT_NO_ALLOWED HTTP_429_ENVELOPE; do
     assert_contains "Block reason on stderr ($trig)" "$(cat "$TMP_CAP/stderr")" "AxonFlow governance blocked"
     if [ "$trig" != "RESULT_NO_ALLOWED" ]; then
         assert_contains "Names the Free-tier limit ($trig)" "$(cat "$TMP_CAP/stderr")" "reached its Free-tier limit"
-        assert_contains "Upgrade prompt still prints ($trig)" "$(cat "$TMP_CAP/stderr")" "W3Y-TEST-WORDING"
+        assert_contains "Limit prompt still prints ($trig)" "$(cat "$TMP_CAP/stderr")" "Daily governed-event limit reached on the Free tier (limit 25)"
+        assert_not_contains "Server upsell wording not relayed ($trig)" "$(cat "$TMP_CAP/stderr")" "W3Y-TEST-WORDING"
         assert_file_exists "throttle-until stamped ($trig)" "$TMP_CAP/axonflow/throttle-until"
     fi
     rm -rf "$TMP_CAP"
@@ -556,7 +568,8 @@ for trig in LIMIT_ENVELOPE_RESULT RESULT_NO_ALLOWED; do
     assert_contains "Governance alert ($trig)" "$OUTPUT" "GOVERNANCE ALERT"
     assert_contains "Says the output could not be checked ($trig)" "$OUTPUT" "could not check this tool output"
     if [ "$trig" = "LIMIT_ENVELOPE_RESULT" ]; then
-        assert_contains "Upgrade prompt still prints" "$(cat "$TMP_CAP/stderr")" "W3Y-TEST-WORDING"
+        assert_contains "Limit prompt still prints" "$(cat "$TMP_CAP/stderr")" "Daily governed-event limit reached on the Free tier (limit 25)"
+        assert_not_contains "Server upsell wording not relayed" "$(cat "$TMP_CAP/stderr")" "W3Y-TEST-WORDING"
     fi
     rm -rf "$TMP_CAP"
 done
@@ -839,7 +852,7 @@ echo "--- Static: skills directory has 13 skills ---"
 # policy-list, policy-stats) + 4 W2 read-side governance skills
 # (explain-decision, list-overrides, create-override, revoke-override) +
 # 1 W4 v1-paid-tier skill (recover-credentials) + 1 V1 paid status surface
-# (axonflow-status — tenant_id + tier for Stripe Pro upgrade aid) +
+# (axonflow-status — client_id, endpoint, Hosted Starter upgrade pointer) +
 # 1 V1.1 list-recent-decisions skill (#1982).
 SKILL_COUNT=$(find "$PLUGIN_DIR/skills" -name SKILL.md 2>/dev/null | wc -l | tr -d ' ')
 assert_eq "13 skills present" "13" "$SKILL_COUNT"

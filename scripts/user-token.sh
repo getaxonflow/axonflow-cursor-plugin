@@ -36,7 +36,7 @@
 #      written by the fleet's provisioning tooling.
 #
 # Mode is 0600 inside a 0700 directory — same permissions discipline as
-# the license-token file. A file with non-0600 permissions is REJECTED with
+# try-registration.json. A file with non-0600 permissions is REJECTED with
 # a stderr warning rather than loaded silently.
 #
 # The token VALUE is a credential: it is never logged, never echoed, and
@@ -77,12 +77,12 @@ user_token_looks_valid() {
 # load_user_token_from_file — read the on-disk token, validate file
 # permissions, and export AXONFLOW_USER_TOKEN if present and shaped right.
 # Refuses to read a file with non-0600 permissions (same security posture as
-# the license-token loader).
+# the try-registration.json loader).
 load_user_token_from_file() {
   local file="$1"
   [ -f "$file" ] || return 1
 
-  # Same portability pattern as the license-token loader: try GNU stat first
+  # Same portability pattern as the other credential loaders: try GNU stat first
   # (CI is Linux), fall back to BSD (macOS dev machines), and validate the
   # result is numeric in both branches.
   local mode

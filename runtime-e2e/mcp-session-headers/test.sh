@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runtime test for cursor#47: Cursor MCP-session forwards X-Axonflow-Client
-# + X-License-Token (when set) on every probe to the AxonFlow agent.
+# on every probe to the AxonFlow agent. (The retired Plugin Pro
+# X-License-Token header is no longer declared in mcp.json.)
 #
 # This is a runtime test per CLAUDE.md HARD RULE #0 — it MUST hit a real
 # agent (no mocks). The host CLI here is Cursor; we drive it via the
@@ -10,8 +11,7 @@
 # Run locally:
 #   1. Bring up local agent + logging proxy (see runtime-e2e/README.md).
 #   2. export AXONFLOW_ENDPOINT=http://localhost:8181  # logging proxy
-#   3. export AXONFLOW_LICENSE_TOKEN=AXON-...          # optional Pro tier
-#   4. ./test.sh
+#   3. ./test.sh
 
 set -uo pipefail
 

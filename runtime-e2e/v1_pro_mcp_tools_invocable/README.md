@@ -1,4 +1,4 @@
-# Runtime E2E — Cursor can invoke each V1 Plugin Pro MCP tool
+# Runtime E2E — Cursor can invoke each tenant identity and tier MCP tool
 
 Drives the **same MCP wire path Cursor IDE uses** (the plugin's
 `mcp.json` pointed at the agent's `/api/v1/mcp-server` endpoint, with
@@ -17,8 +17,8 @@ uses, and asserts the response shape against the locked V1 contract:
 
 | # | Tool                              | Free-tier expectation                                                                              |
 |---|-----------------------------------|----------------------------------------------------------------------------------------------------|
-| 1 | `axonflow_list_pro_features`      | Returns 5 differentiators + `9.99` price + locked V1 buy URL                                       |
-| 2 | `axonflow_get_cost_estimate`      | **Hidden** from `tools/list` (Pro-only per ADR-049 §5); when forced by-name returns `isError:true` + locked envelope (`limit_type=feature_pro_only` + `buy.stripe.com/...8k800`) |
+| 1 | `axonflow_list_hosted_starter_features` | Returns `success: true`, plan `Hosted Starter`, tier `HostedStarter`                          |
+| 2 | `axonflow_get_cost_estimate`      | **Hidden** from `tools/list` (Hosted Starter only, ADR-049 §5); when forced by-name returns `isError:true` + locked envelope (`limit_type=feature_pro_only` + the pricing buy URL) |
 | 3 | `axonflow_request_approval`       | Returns `approval_id` non-empty on first Free call (1/7d quota)                                    |
 | 4 | `axonflow_create_tenant_policy`   | Returns `policy_id` non-empty (uses benign `pattern` to dodge static gate)                         |
 | 5 | `axonflow_get_tenant_id`          | Returns matching `tenant_id` + `upgrade_url` to `getaxonflow.com/pricing`                          |
@@ -38,9 +38,10 @@ The mcp-session-headers test
 ([axonflow-cursor-plugin#46](https://github.com/getaxonflow/axonflow-cursor-plugin/pull/46))
 already proved Cursor IDE sends the plugin's `mcp.json` headers
 verbatim on every MCP-server request — `X-Axonflow-Client`,
-`Authorization`, `X-License-Token`, all present on every wire hit.
+`Authorization`, all present on every wire hit. (The retired
+`X-License-Token` header is no longer declared there.)
 Combined with this test's assertion on the same wire shape, the
-runtime claim "Cursor IDE can invoke each V1 Pro MCP tool" is fully
+runtime claim "Cursor IDE can invoke each tenant identity and tier MCP tool" is fully
 proven by composition:
 
 - mcp-session-headers test → Cursor sends correct headers
@@ -55,13 +56,13 @@ GUI-drive output from 2026-05-07.
 ## Tool allowlisting (when running the IDE companion)
 
 When driving Cursor IDE directly (per `MANUAL_RUNBOOK.md`, NOT this
-script), pre-allowlist the 5 V1 Pro tools so the chat session doesn't
+script), pre-allowlist the 5 tenant/tier tools so the chat session doesn't
 prompt per-tool. Two paths:
 
 1. **Per-conversation (recommended for one-off proof runs).** In
    Cursor's chat panel, click the ⚙️ icon next to the tool dropdown,
    choose **Auto-run for this conversation**, and tick:
-   - `axonflow_list_pro_features`
+   - `axonflow_list_hosted_starter_features`
    - `axonflow_get_cost_estimate`
    - `axonflow_request_approval`
    - `axonflow_create_tenant_policy`
@@ -71,7 +72,7 @@ prompt per-tool. Two paths:
    ```json
    {
      "chat.allowedTools": [
-       "mcp__axonflow__axonflow_list_pro_features",
+       "mcp__axonflow__axonflow_list_hosted_starter_features",
        "mcp__axonflow__axonflow_get_cost_estimate",
        "mcp__axonflow__axonflow_request_approval",
        "mcp__axonflow__axonflow_create_tenant_policy",

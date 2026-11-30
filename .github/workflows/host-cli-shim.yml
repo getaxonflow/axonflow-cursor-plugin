@@ -6,19 +6,18 @@ name: Host-CLI Shim
 # (.cursor-plugin/plugin.json, hooks/hooks.json, mcp.json), and drives
 # the discovered hook scripts through Cursor's JSON-on-stdin contract
 # in lifecycle order (preToolUse → tool → postToolUse). Captures every
-# agent request via a stdlib HTTP stub and asserts the X-License-Token
-# forwarding contract across Free / Pro-env / Pro-file scenarios + the
-# preToolUse-deny path (exit 2 + stderr).
+# agent request via a stdlib HTTP stub and asserts that the retired
+# Plugin Pro X-License-Token never reaches the wire (Free, token-in-env
+# and token-file scenarios) plus the preToolUse-deny path (exit 2 +
+# stderr).
 #
 # What this catches that the existing tests don't:
 #   - Manifest-driven hook discovery breaking (rename a script but forget
 #     hooks.json)
 #   - Lifecycle ordering regressions (postToolUse running without
 #     preToolUse first)
-#   - X-License-Token not reaching the wire when it should (Pro tier
-#     silent regression)
-#   - mcp.json's headersHelper missing or dropping X-License-Token
-#     (cursor#43 — currently XFAIL)
+#   - the retired X-License-Token reappearing on a hook request or in
+#     mcp.json's static headers
 
 on:
   pull_request:

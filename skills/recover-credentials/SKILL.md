@@ -35,10 +35,9 @@ the right surface.
 - It does not move credentials between machines — recovery is per-email,
   not per-host. To set up a new machine for the same tenant, run recovery
   there too.
-- It does not recover Pro license tokens (`AXONFLOW_LICENSE_TOKEN`) — those
-  are the buyer's responsibility, delivered to the email at Stripe checkout.
-  If the Pro user lost their license token, they recover it from the
-  original `from=billing@getaxonflow.com` email rather than this flow.
+- It does not deal with Plugin Pro licence tokens. Those are retired and the
+  plugin no longer reads or sends them; Hosted Starter is linked to an
+  installation with the Hosted device-link flow instead.
 
 ## When to suggest it
 
@@ -53,5 +52,5 @@ Do NOT suggest it for:
 
 - "What is my AxonFlow tenant ID?" — point them at
   `cat ~/.config/axonflow/try-registration.json | jq .tenant_id` instead.
-- "I want to upgrade to Pro" — point them at the Stripe checkout surface;
-  recovery is for free-tier credential loss only.
+- "I want to upgrade" — Hosted Starter is bought in the AxonFlow portal;
+  recovery is for credential loss only.

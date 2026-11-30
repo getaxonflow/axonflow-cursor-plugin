@@ -3,7 +3,7 @@
 # actually authenticates the MCP server connection against a real self-hosted /
 # Enterprise agent. Hits a REAL agent over real HTTP (no mocks).
 #
-#   The bug: mcp.json set X-Axonflow-Client + X-License-Token but NO
+#   The bug: mcp.json set X-Axonflow-Client (and the since-retired X-License-Token) but NO
 #   Authorization header, so against an Enterprise/in-VPC agent (which requires
 #   HTTP Basic auth on every call, incl. the MCP connection) the connection
 #   arrived unauthenticated → 401 → Cursor fell into OAuth discovery and died on
@@ -70,7 +70,6 @@ esac
 expand() { # $1 = template; substitutes the env vars mcp.json templates on
   printf '%s' "$1" \
     | sed "s|\${AXONFLOW_AUTH}|${AUTH}|g" \
-    | sed "s|\${AXONFLOW_LICENSE_TOKEN}|${AXONFLOW_LICENSE_TOKEN:-}|g" \
     | sed "s|\${AXONFLOW_USER_TOKEN}|${AXONFLOW_USER_TOKEN:-}|g"
 }
 AUTH_HEADER=$(expand "$AUTH_TMPL")
