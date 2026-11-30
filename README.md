@@ -264,7 +264,7 @@ export AXONFLOW_USER_TOKEN=<token minted by your org admin>
 
 ## Upgrade to Hosted Starter
 
-Hosted Starter is the paid Hosted plan: a monthly subscription bought in the AxonFlow portal on Community SaaS, which raises the Free limits for hosted governance. Subscribe from your account in the portal, then link this installation with the Hosted device-link flow described under [Community SaaS](#community-saas--for-early-exploration-only); the plugin needs no separate licence token. Ask the agent to call `axonflow_list_hosted_starter_features` to see what the plan adds, as the server reports it.
+Hosted Starter is the paid Hosted plan: a monthly subscription bought in the AxonFlow portal on Community SaaS, which raises the Free limits for hosted governance. Subscribe from your account in the portal, then link this installation with the Hosted device-link flow described under [Community SaaS](#community-saas--for-early-exploration-only); the plugin needs no separate licence token. Ask the agent to call `axonflow_list_hosted_starter_features` for the plan's limits as the server reports them; plans and prices are on https://getaxonflow.com/pricing/.
 
 > **Plugin Pro is retired.** The plugin no longer reads `AXONFLOW_LICENSE_TOKEN` or `~/.config/axonflow/license-token`, no longer sends an `X-License-Token` header (the `mcp.json` header template is gone too), and the mode-clarity canary no longer appends `Pro tier active`. A leftover token file is ignored and can be deleted.
 
@@ -297,19 +297,18 @@ The plan is resolved by the server, not by the plugin. If an old Plugin Pro toke
 
 In the chat, use the `/axonflow-status` skill to have the agent run this for you and surface the `client_id`.
 
-> **Tip:** the same information is available without spawning a shell — just ask the agent "what's my AxonFlow client ID?" (or "tenant ID" — both phrasings still work) and it will call the agent-side `axonflow_get_tenant_id` MCP tool (the wire name keeps its `_tenant_id` suffix for backwards compatibility), which returns the same identifier, the server-resolved tier, and the upgrade URLs. Other related agent-callable tools include `axonflow_list_hosted_starter_features` ("what would I get if I upgraded?") and `axonflow_get_cost_estimate` (the Hosted Starter LLM cost pre-flight). Auto-discovered via the existing MCP HTTP transport — no extra wiring.
+> **Tip:** the same information is available without spawning a shell — just ask the agent "what's my AxonFlow client ID?" (or "tenant ID" — both phrasings still work) and it will call the agent-side `axonflow_get_tenant_id` MCP tool (the wire name keeps its `_tenant_id` suffix for backwards compatibility), which returns the same identifier, and the server-resolved tier. Other related agent-callable tools include `axonflow_list_hosted_starter_features` (the plan's limits) and `axonflow_get_cost_estimate` (the Hosted Starter LLM cost pre-flight). Auto-discovered via the existing MCP HTTP transport — no extra wiring.
 
 ### Free-tier limits and upgrade prompts
 
-When the plugin's hooks hit a Free-tier cap (daily governed events, active custom policies, HITL approvals in a rolling 7 days, or a Hosted Starter feature), the agent returns a structured upgrade envelope. The plugin parses it and prints its own one-line statement of the limit to stderr (never the server's upsell wording), plus the Hosted Starter link when the envelope names Hosted Starter as the upgrade — visible in Cursor's hook log:
+When the plugin's hooks hit a Free-tier cap (daily governed events, active custom policies, HITL approvals in a rolling 7 days, or a Hosted Starter feature), the agent returns a structured upgrade envelope. The plugin parses it and prints its own one-line statement of the limit to stderr (never the server's upsell wording), plus a pointer to https://getaxonflow.com/pricing/ when the envelope names Hosted Starter as the upgrade — visible in Cursor's hook log:
 
 ```
 [AxonFlow] Daily governed-event limit reached on the Free tier (limit 200). Resets at 2026-12-01T00:00:00Z.
-[AxonFlow] Upgrade to Hosted Starter: <the envelope's buy_url>
-[AxonFlow] Compare plans: <the envelope's compare_url>
+[AxonFlow] Upgrade to Hosted Starter: https://getaxonflow.com/pricing/
 ```
 
-Older servers label the upgrade tier `Pro` (the retired plan); for those the plugin prints the limit statement only, with no upgrade link. A `buy.stripe.com` link from an older server is never printed; the plugin falls back to the envelope's `compare_url`, else https://getaxonflow.com/pricing/. The plugin also stamps a local back-off file from the response's `Retry-After` header so subsequent governed calls are answered locally (no thundering herd against the agent) until the cap clears. The upgrade nudge is shown at most once per UTC day so it doesn't spam every hook.
+Older servers label the upgrade tier `Pro` (the retired plan); for those the plugin prints the limit statement only, with no upgrade link. The envelope's `buy_url` and `compare_url` are never printed (an older server's `buy_url` is the retired `buy.stripe.com` payment link). The plugin also stamps a local back-off file from the response's `Retry-After` header so subsequent governed calls are answered locally (no thundering herd against the agent) until the cap clears. The upgrade nudge is shown at most once per UTC day so it doesn't spam every hook.
 
 ### Recovering lost credentials (`scripts/recover-credentials.sh`)
 
@@ -434,13 +433,13 @@ Beyond automatic hooks, the agent's MCP server exposes **15 tools** Cursor can i
 
 | Tool | Free access | Hosted Starter access |
 |------|-------------|------------|
-| `axonflow_get_tenant_id` | Visible + callable — returns tenant_id, server-resolved tier, upgrade URL | Same |
-| `axonflow_list_hosted_starter_features` | Visible + callable — what Hosted Starter adds, as the server reports it (older servers name this tool `axonflow_list_pro_features`) | Same |
+| `axonflow_get_tenant_id` | Visible + callable — returns tenant_id and the server-resolved tier | Same |
+| `axonflow_list_hosted_starter_features` | Visible + callable — the plan's limits as the server reports them (older servers name this tool `axonflow_list_pro_features`) | Same |
 | `axonflow_request_approval` | Visible + capped per rolling 7d | Higher cap (the server reports it via `axonflow_list_hosted_starter_features`) |
 | `axonflow_create_tenant_policy` | Visible + capped active count | Higher cap (the server reports it via `axonflow_list_hosted_starter_features`) |
 | `axonflow_get_cost_estimate` | Filtered out of `tools/list` — a Hosted Starter feature | Visible + callable |
 
-When a Free-tier cap is hit on these tools, the agent returns a structured upgrade envelope (same shape as the 429 daily-quota envelope) and the plugin surfaces the upgrade prompt to stderr — see [Free-tier limits and upgrade prompts](#free-tier-limits-and-upgrade-prompts).
+Tool results come from the AxonFlow server the plugin is connected to; they reach Cursor directly and the plugin does not change them. When a Free-tier cap is hit on these tools, the agent returns a structured upgrade envelope (same shape as the 429 daily-quota envelope) and the plugin surfaces the upgrade prompt to stderr — see [Free-tier limits and upgrade prompts](#free-tier-limits-and-upgrade-prompts).
 
 See [Session Overrides](https://docs.getaxonflow.com/docs/governance/overrides/).
 
@@ -448,7 +447,7 @@ See [Session Overrides](https://docs.getaxonflow.com/docs/governance/overrides/)
 
 ## Free-tier limits and upgrade prompts
 
-See [Free-tier limits and upgrade prompts](#free-tier-limits-and-upgrade-prompts) under [Upgrade to Hosted Starter](#upgrade-to-hosted-starter): the plugin prints its own statement of the limit, adds `Upgrade to Hosted Starter: <buy_url>` and `Compare plans: <compare_url>` when the envelope names Hosted Starter, and backs off locally until the cap clears.
+See [Free-tier limits and upgrade prompts](#free-tier-limits-and-upgrade-prompts) under [Upgrade to Hosted Starter](#upgrade-to-hosted-starter): the plugin prints its own statement of the limit, adds `Upgrade to Hosted Starter: https://getaxonflow.com/pricing/` when the envelope names Hosted Starter, and backs off locally until the cap clears.
 
 ---
 
