@@ -48,7 +48,7 @@ actually surfaces and dispatches the 5 tools.
    longer sends it (Plugin Pro is retired), but an older plugin build
    would, and a token for a different tenant_id would then be rejected:
    ```bash
-   mv ~/.config/axonflow/license-token.json /tmp/license-token-bak.json 2>/dev/null
+   mv ~/.config/axonflow/license-token /tmp/license-token-bak 2>/dev/null
    ```
 
 ## Drive (5 minutes)
@@ -95,7 +95,7 @@ actually surfaces and dispatches the 5 tools.
 
 ## Post-flight (2 minutes)
 
-11. **Restore Cursor's mcp.json** + license-token.json:
+11. **Restore Cursor's mcp.json** + `~/.config/axonflow/license-token`:
     ```bash
     # restore from .runtime-e2e-bak.* files you backed up earlier, or
     # delete the patched copy and let the plugin re-bootstrap.

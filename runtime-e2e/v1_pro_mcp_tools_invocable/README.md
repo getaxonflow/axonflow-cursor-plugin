@@ -18,7 +18,7 @@ uses, and asserts the response shape against the locked V1 contract:
 | # | Tool                              | Free-tier expectation                                                                              |
 |---|-----------------------------------|----------------------------------------------------------------------------------------------------|
 | 1 | `axonflow_list_hosted_starter_features` | Returns `success: true`, plan `Hosted Starter`, tier `HostedStarter`                          |
-| 2 | `axonflow_get_cost_estimate`      | **Hidden** from `tools/list` (Hosted Starter only, ADR-049 §5); when forced by-name returns `isError:true` + locked envelope (`limit_type=feature_pro_only` + `buy.stripe.com/...8k800`) |
+| 2 | `axonflow_get_cost_estimate`      | **Hidden** from `tools/list` (Hosted Starter only, ADR-049 §5); when forced by-name returns `isError:true` + locked envelope (`limit_type=feature_pro_only` + the pricing buy URL) |
 | 3 | `axonflow_request_approval`       | Returns `approval_id` non-empty on first Free call (1/7d quota)                                    |
 | 4 | `axonflow_create_tenant_policy`   | Returns `policy_id` non-empty (uses benign `pattern` to dodge static gate)                         |
 | 5 | `axonflow_get_tenant_id`          | Returns matching `tenant_id` + `upgrade_url` to `getaxonflow.com/pricing`                          |

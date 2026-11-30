@@ -301,15 +301,15 @@ In the chat, use the `/axonflow-status` skill to have the agent run this for you
 
 ### Free-tier limits and upgrade prompts
 
-When the plugin's hooks hit a Free-tier cap (daily governed events, active custom policies, HITL approvals in a rolling 7 days, or a Hosted Starter feature), the agent returns a structured upgrade envelope. The plugin parses it and prints the envelope's own wording and links to stderr — visible in Cursor's hook log:
+When the plugin's hooks hit a Free-tier cap (daily governed events, active custom policies, HITL approvals in a rolling 7 days, or a Hosted Starter feature), the agent returns a structured upgrade envelope. The plugin parses it and prints its own one-line statement of the limit to stderr (never the server's upsell wording), plus the Hosted Starter link when the envelope names Hosted Starter as the upgrade — visible in Cursor's hook log:
 
 ```
-[AxonFlow] Daily limit reached on Free tier (200 events). Hosted Starter replaces the daily limit with a monthly allowance. Resets at midnight UTC.
+[AxonFlow] Daily governed-event limit reached on the Free tier (limit 200). Resets at 2026-12-01T00:00:00Z.
 [AxonFlow] Upgrade to Hosted Starter: <the envelope's buy_url>
 [AxonFlow] Compare plans: <the envelope's compare_url>
 ```
 
-Older servers label the upgrade tier `Pro` in the envelope; the plugin displays it as Hosted Starter either way. The plugin also stamps a local back-off file from the response's `Retry-After` header so subsequent governed calls are answered locally (no thundering herd against the agent) until the cap clears. The upgrade nudge is shown at most once per UTC day so it doesn't spam every hook.
+Older servers label the upgrade tier `Pro` (the retired plan); for those the plugin prints the limit statement only, with no upgrade link. A `buy.stripe.com` link from an older server is never printed; the plugin falls back to the envelope's `compare_url`, else https://getaxonflow.com/pricing/. The plugin also stamps a local back-off file from the response's `Retry-After` header so subsequent governed calls are answered locally (no thundering herd against the agent) until the cap clears. The upgrade nudge is shown at most once per UTC day so it doesn't spam every hook.
 
 ### Recovering lost credentials (`scripts/recover-credentials.sh`)
 
@@ -448,7 +448,7 @@ See [Session Overrides](https://docs.getaxonflow.com/docs/governance/overrides/)
 
 ## Free-tier limits and upgrade prompts
 
-See [Free-tier limits and upgrade prompts](#free-tier-limits-and-upgrade-prompts) under [Upgrade to Hosted Starter](#upgrade-to-hosted-starter): the plugin prints the envelope's own wording, `Upgrade to Hosted Starter: <buy_url>` and `Compare plans: <compare_url>`, and backs off locally until the cap clears.
+See [Free-tier limits and upgrade prompts](#free-tier-limits-and-upgrade-prompts) under [Upgrade to Hosted Starter](#upgrade-to-hosted-starter): the plugin prints its own statement of the limit, adds `Upgrade to Hosted Starter: <buy_url>` and `Compare plans: <compare_url>` when the envelope names Hosted Starter, and backs off locally until the cap clears.
 
 ---
 

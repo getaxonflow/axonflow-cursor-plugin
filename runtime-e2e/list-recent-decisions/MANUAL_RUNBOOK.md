@@ -75,7 +75,7 @@ Arguments: {"limit": 10}
 <...>
 
 ### Agent reply
-SMOKE_RESULT: {"envelope_present":true,"limit_type":"decision_list_size","buy_url":"https://buy.stripe.com/..."}
+SMOKE_RESULT: {"envelope_present":true,"limit_type":"decision_list_size","buy_url":"https://getaxonflow.com/pricing/"}
 
 ## Pass/fail
 
