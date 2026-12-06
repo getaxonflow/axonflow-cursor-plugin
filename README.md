@@ -76,6 +76,8 @@ PreToolUse hook fires automatically
 - Hosted refusal, server fault, or missing policy decision → tool call blocked
 - Self-hosted AxonFlow unreachable (network) → fail-open, tool execution continues
 - AxonFlow auth/config error → fail-closed (exit 2), tool call blocked until config is fixed
+- Read-only tools (`Read` and Cursor's search and list tools) still run during any of these blocks, so you can look around and fix the setup; each one is recorded locally
+- Not linked, or over a Hosted limit → the call runs, with a warning (see [When governance is degraded](#when-governance-is-degraded-unlinked-or-over-a-limit))
 - PostToolUse failures → never block (audit and PII scan are best-effort)
 
 ---
@@ -222,7 +224,7 @@ The recommended self-hosted path is covered in [Install Step 1](#step-1-install-
 
 ### Community SaaS — for early exploration only
 
-With neither `AXONFLOW_ENDPOINT` nor `AXONFLOW_AUTH` configured, the plugin targets `try.getaxonflow.com`. An unlinked first run blocks governed tools and points you to the verified Hosted signup. It does not call anonymous `/api/v1/register`.
+With neither `AXONFLOW_ENDPOINT` nor `AXONFLOW_AUTH` configured, the plugin targets `try.getaxonflow.com`. An unlinked install runs tool calls ungoverned, with a warning that points you to the verified Hosted signup and the link command (see [When governance is degraded](#when-governance-is-degraded-unlinked-or-over-a-limit)). It does not call anonymous `/api/v1/register`.
 
 To link this installation:
 
@@ -309,12 +311,27 @@ In the chat, use the `/axonflow-status` skill to have the agent run this for you
 
 > **Tip:** the same information is available without spawning a shell — just ask the agent "what's my AxonFlow client ID?" (or "tenant ID" — both phrasings still work) and it will call the agent-side `axonflow_get_tenant_id` MCP tool (the wire name keeps its `_tenant_id` suffix for backwards compatibility), which returns the same identifier, and the server-resolved tier. Other related agent-callable tools include `axonflow_list_hosted_starter_features` (the plan's limits) and `axonflow_get_cost_estimate` (the Hosted Starter LLM cost pre-flight). Auto-discovered via the existing MCP HTTP transport — no extra wiring.
 
-### Free-tier limits and upgrade prompts
+### When governance is degraded: unlinked, or over a limit
 
-When the plugin's hooks hit a Free-tier cap (daily governed events, active custom policies, HITL approvals in a rolling 7 days, or a Hosted Starter feature), the agent returns a structured upgrade envelope. The plugin parses it and prints its own one-line statement of the limit to stderr (never the server's upsell wording), plus a pointer to https://getaxonflow.com/pricing/ when the envelope names Hosted Starter as the upgrade — visible in Cursor's hook log:
+The plugin never bricks a Cursor session. When it cannot govern a tool call for a known reason that you can fix, the call **runs**, and the plugin says so in Cursor (to you and to the agent):
+
+- **Not linked.** In Hosted mode with no linked credential (never linked, or the saved one is missing, expired or unreadable), every tool call runs without AxonFlow policy checks. The warning on the first tool call of a conversation gives the exact link command: `node "<plugin dir>/scripts/hosted-link.mjs"`. That command is never blocked.
+- **Over a limit.** When AxonFlow answers that a request limit was reached (an HTTP 429, or a limit envelope), the call runs and the warning names the limit and when it resets. A per-minute limit backs off for seconds. A daily or monthly limit is checked again every five minutes, so an upgrade or a reset is picked up quickly. While the back-off holds, the hooks send nothing, so nothing more is metered. The post hook does not ask the agent to discard output it could not check.
+
+In both cases:
+
+- The full warning shows once per conversation, then a short reminder every 20th call (`AXONFLOW_DEGRADED_REMINDER_EVERY`).
+- Every call that ran ungoverned is recorded locally, one JSON line each, in `~/.config/axonflow/degraded-audit.jsonl` (mode `0600`, append-only, never deleted by the plugin). Each line holds the time, the tool, the conversation, the SHA-256 of the command or file path and its first 500 characters, so the calls can be reconciled later.
+- A local **seatbelt** still blocks a few catastrophic shell commands with no server involved: a recursive `rm`, `chmod` or `chown` of `/`, your home directory, `/Users` or a system directory; a disk or filesystem format; a raw write to a disk device; a fork bomb. It reads the literal command text, so it is a seatbelt, not a policy engine. It runs in every mode.
+
+Other failures still block in Hosted mode: an unreachable agent, a rejected credential, or an answer with no decision. Every such block says how to stop AxonFlow: turn the AxonFlow plugin off in Cursor Settings.
+
+### Limit facts and upgrade prompts
+
+When the plugin's hooks hit a cap (daily governed events, active custom policies, HITL approvals in a rolling 7 days, or a Hosted Starter feature), the agent returns a structured upgrade envelope. The plugin parses it and prints its own one-line statement of the limit to stderr (never the server's upsell wording), plus a pointer to https://getaxonflow.com/pricing/ when the envelope names Hosted Starter as the upgrade — visible in Cursor's hook log:
 
 ```
-[AxonFlow] Daily governed-event limit reached on the Free tier (limit 200). Resets at 2026-12-01T00:00:00Z.
+[AxonFlow] Daily governed-event limit reached (limit 200). Resets at 2026-12-01T00:00:00Z.
 [AxonFlow] Upgrade to Hosted Starter: https://getaxonflow.com/pricing/
 ```
 
@@ -449,7 +466,7 @@ Beyond automatic hooks, the agent's MCP server exposes **15 tools** Cursor can i
 | `axonflow_create_tenant_policy` | Visible + capped active count | Higher cap (the server reports it via `axonflow_list_hosted_starter_features`) |
 | `axonflow_get_cost_estimate` | Filtered out of `tools/list` — a Hosted Starter feature | Visible + callable |
 
-Tool results come from the AxonFlow server the plugin is connected to; they reach Cursor directly and the plugin does not change them. When a Free-tier cap is hit on these tools, the agent returns a structured upgrade envelope (same shape as the 429 daily-quota envelope) and the plugin surfaces the upgrade prompt to stderr — see [Free-tier limits and upgrade prompts](#free-tier-limits-and-upgrade-prompts).
+Tool results come from the AxonFlow server the plugin is connected to; they reach Cursor directly and the plugin does not change them. When a Free-tier cap is hit on these tools, the agent returns a structured upgrade envelope (same shape as the 429 daily-quota envelope) and the plugin surfaces the upgrade prompt to stderr — see [Limit facts and upgrade prompts](#limit-facts-and-upgrade-prompts).
 
 See [Session Overrides](https://docs.getaxonflow.com/docs/governance/overrides/).
 
@@ -457,7 +474,7 @@ See [Session Overrides](https://docs.getaxonflow.com/docs/governance/overrides/)
 
 ## Free-tier limits and upgrade prompts
 
-See [Free-tier limits and upgrade prompts](#free-tier-limits-and-upgrade-prompts) under [Upgrade to Hosted Starter](#upgrade-to-hosted-starter): the plugin prints its own statement of the limit, adds `Upgrade to Hosted Starter: https://getaxonflow.com/pricing/` when the envelope names Hosted Starter, and backs off locally until the cap clears.
+See [Limit facts and upgrade prompts](#limit-facts-and-upgrade-prompts) under [Upgrade to Hosted Starter](#upgrade-to-hosted-starter): the plugin prints its own statement of the limit, adds `Upgrade to Hosted Starter: https://getaxonflow.com/pricing/` when the envelope names Hosted Starter, and backs off locally until the cap clears.
 
 ---
 

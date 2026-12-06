@@ -228,6 +228,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif tool_name == 'audit_tool_call':
             result_text = json.dumps({'recorded': True, 'tool_name': args.get('tool_name', 'test')})
             resp = {'jsonrpc': '2.0', 'id': body.get('id'), 'result': {'content': [{'type': 'text', 'text': result_text}]}}
+        elif tool_name == 'check_output' and 'HTTP_429_ENVELOPE' in args.get('message', ''):
+            # The output scan itself answered with the cap envelope on HTTP 429.
+            resp = {'jsonrpc': '2.0', 'id': body.get('id'), 'result': {'content': [{'type': 'text', 'text': json.dumps({'error': 'Daily request limit reached. Resets at midnight UTC.', 'limit_type': 'daily_quota', 'tier': 'Free', 'limit': 25, 'remaining': 0, 'window': 'daily_utc', 'upgrade': {'tier': 'Pro', 'wording': 'W3Y-TEST-WORDING Free tier limit reached', 'buy_url': 'https://example.invalid/pricing'}})}], 'isError': True}}
+            self.send_response(429)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Retry-After', '60')
+            self.end_headers()
+            self.wfile.write(json.dumps(resp).encode())
+            return
         elif tool_name == 'check_output' and 'LIMIT_ENVELOPE_RESULT' in args.get('message', ''):
             resp = {'jsonrpc': '2.0', 'id': body.get('id'), 'result': {'content': [{'type': 'text', 'text': json.dumps({'error': 'Daily request limit reached. Resets at midnight UTC.', 'limit_type': 'daily_quota', 'tier': 'Free', 'limit': 25, 'remaining': 0, 'window': 'daily_utc', 'upgrade': {'tier': 'Pro', 'wording': 'W3Y-TEST-WORDING Free tier limit reached', 'buy_url': 'https://example.invalid/pricing'}})}], 'isError': True}}
         elif tool_name == 'check_output' and 'RESULT_NO_ALLOWED' in args.get('message', ''):
@@ -469,13 +478,13 @@ else
     rm -f "$STDERR_FILE"
 fi
 
-# Over the Community SaaS Free-tier cap a tool call is BLOCKED (exit 2), with
-# the upgrade prompt still printed (ruled 2026-09-14): a result without a
-# boolean 'allowed', a result with isError, the cap envelope on HTTP 429, and a
-# quota throttle all block. The 401 auth_failure pause is unchanged.
+# Over a Hosted limit the call RUNS degraded, with a warning and a local log
+# (operator ruling 2026-12-06): the limit envelope as a result and on HTTP 429,
+# and a quota throttle. A result without a boolean 'allowed' (and no limit
+# envelope) is still no decision and still blocks. The 401 pause is unchanged.
 for trig in LIMIT_ENVELOPE_RESULT RESULT_NO_ALLOWED HTTP_429_ENVELOPE; do
     echo ""
-    echo "--- PreToolUse: $trig → exit 2 (block) ---"
+    echo "--- PreToolUse: $trig → degraded allow (limit) or exit 2 (no decision) ---"
     if [ "${1:-}" = "--live" ]; then
         echo "  SKIP: mock-only trigger"
         ((PASS++)) || true
@@ -483,23 +492,28 @@ for trig in LIMIT_ENVELOPE_RESULT RESULT_NO_ALLOWED HTTP_429_ENVELOPE; do
     fi
     TMP_CAP=$(mktemp -d -t axonflow-cap.XXXXXX)
     set +e
-    echo "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"$trig test\"}}" | \
-        XDG_CACHE_HOME="$TMP_CAP" "$PRE_HOOK" >/dev/null 2>"$TMP_CAP/stderr"
+    OUTPUT=$(echo "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"$trig test\"},\"conversation_id\":\"c-$trig\"}" | \
+        XDG_CACHE_HOME="$TMP_CAP" AXONFLOW_CONFIG_DIR="$TMP_CAP/config" "$PRE_HOOK" 2>"$TMP_CAP/stderr")
     EXIT_CODE=$?
     set -e
-    assert_eq "Exit code is 2 (block) ($trig)" "2" "$EXIT_CODE"
-    assert_contains "Block reason on stderr ($trig)" "$(cat "$TMP_CAP/stderr")" "AxonFlow governance blocked"
-    if [ "$trig" != "RESULT_NO_ALLOWED" ]; then
-        assert_contains "Names the Free-tier limit ($trig)" "$(cat "$TMP_CAP/stderr")" "reached its Free-tier limit"
-        assert_contains "Limit prompt still prints ($trig)" "$(cat "$TMP_CAP/stderr")" "Daily governed-event limit reached on the Free tier (limit 25)"
+    if [ "$trig" = "RESULT_NO_ALLOWED" ]; then
+        assert_eq "Exit code is 2 (no decision) ($trig)" "2" "$EXIT_CODE"
+        assert_contains "Block reason on stderr ($trig)" "$(cat "$TMP_CAP/stderr")" "AxonFlow governance blocked"
+    else
+        assert_eq "Exit code is 0 (degraded allow) ($trig)" "0" "$EXIT_CODE"
+        assert_contains "Explicit allow ($trig)" "$OUTPUT" '"permission":"allow"'
+        assert_contains "Warns governance is off ($trig)" "$OUTPUT" "AxonFlow governance is OFF until"
+        assert_not_contains "No Free-tier wording in the warning ($trig)" "$OUTPUT" "Free-tier"
+        assert_contains "Limit prompt still prints ($trig)" "$(cat "$TMP_CAP/stderr")" "Daily governed-event limit reached (limit 25)"
         assert_not_contains "Server upsell wording not relayed ($trig)" "$(cat "$TMP_CAP/stderr")" "W3Y-TEST-WORDING"
         assert_file_exists "throttle-until stamped ($trig)" "$TMP_CAP/axonflow/throttle-until"
+        assert_file_exists "degraded call logged locally ($trig)" "$TMP_CAP/config/degraded-audit.jsonl"
     fi
     rm -rf "$TMP_CAP"
 done
 
 echo ""
-echo "--- PreToolUse: quota throttle active → exit 2 without a network call ---"
+echo "--- PreToolUse: quota throttle active → degraded allow without a network call ---"
 if [ "${1:-}" = "--live" ]; then
     echo "  SKIP: mock-only trigger"
     ((PASS++)) || true
@@ -508,11 +522,11 @@ else
     mkdir -p "$TMP_CAP/axonflow"
     echo "$(( $(date -u +%s) + 600 )) daily_quota" > "$TMP_CAP/axonflow/throttle-until"
     set +e
-    echo '{"tool_name":"Bash","tool_input":{"command":"echo hi"}}' | XDG_CACHE_HOME="$TMP_CAP" "$PRE_HOOK" >/dev/null 2>"$TMP_CAP/stderr"
+    OUTPUT=$(echo '{"tool_name":"Bash","tool_input":{"command":"echo hi"}}' | XDG_CACHE_HOME="$TMP_CAP" AXONFLOW_CONFIG_DIR="$TMP_CAP/config" "$PRE_HOOK" 2>"$TMP_CAP/stderr")
     EXIT_CODE=$?
     set -e
-    assert_eq "Exit code is 2 while the quota throttle holds" "2" "$EXIT_CODE"
-    assert_contains "Names the Free-tier limit while the throttle holds" "$(cat "$TMP_CAP/stderr")" "reached its Free-tier limit"
+    assert_eq "Exit code is 0 while the quota throttle holds" "0" "$EXIT_CODE"
+    assert_contains "Names the daily limit while the throttle holds" "$OUTPUT" "the daily governed-event limit is used up"
     rm -rf "$TMP_CAP"
 fi
 
@@ -550,9 +564,9 @@ assert_eq "Exit code is 0" "0" "$EXIT_CODE"
 # PostToolUse Hook Tests
 # ============================================================
 
-for trig in LIMIT_ENVELOPE_RESULT RESULT_NO_ALLOWED; do
+for trig in LIMIT_ENVELOPE_RESULT RESULT_NO_ALLOWED HTTP_429_ENVELOPE; do
     echo ""
-    echo "--- PostToolUse: check_output $trig → governance alert ---"
+    echo "--- PostToolUse: check_output $trig → no discard alert on a limit; alert on no decision ---"
     if [ "${1:-}" = "--live" ]; then
         echo "  SKIP: mock-only trigger"
         ((PASS++)) || true
@@ -565,17 +579,19 @@ for trig in LIMIT_ENVELOPE_RESULT RESULT_NO_ALLOWED; do
     EXIT_CODE=$?
     set -e
     assert_eq "Exit code is 0 ($trig)" "0" "$EXIT_CODE"
-    assert_contains "Governance alert ($trig)" "$OUTPUT" "GOVERNANCE ALERT"
-    assert_contains "Says the output could not be checked ($trig)" "$OUTPUT" "could not check this tool output"
-    if [ "$trig" = "LIMIT_ENVELOPE_RESULT" ]; then
-        assert_contains "Limit prompt still prints" "$(cat "$TMP_CAP/stderr")" "Daily governed-event limit reached on the Free tier (limit 25)"
+    if [ "$trig" = "RESULT_NO_ALLOWED" ]; then
+        assert_contains "Governance alert ($trig)" "$OUTPUT" "GOVERNANCE ALERT"
+        assert_contains "Says the output could not be checked ($trig)" "$OUTPUT" "could not check this tool output"
+    else
+        assert_empty "No discard alert over a limit ($trig)" "$OUTPUT"
+        assert_contains "Limit prompt still prints" "$(cat "$TMP_CAP/stderr")" "Daily governed-event limit reached (limit 25)"
         assert_not_contains "Server upsell wording not relayed" "$(cat "$TMP_CAP/stderr")" "W3Y-TEST-WORDING"
     fi
     rm -rf "$TMP_CAP"
 done
 
 echo ""
-echo "--- PostToolUse: quota throttle active → governance alert ---"
+echo "--- PostToolUse: quota throttle active → silent (the call ran degraded) ---"
 if [ "${1:-}" = "--live" ]; then
     echo "  SKIP: mock-only trigger"
     ((PASS++)) || true
@@ -588,7 +604,7 @@ else
     EXIT_CODE=$?
     set -e
     assert_eq "Exit code is 0 while the quota throttle holds" "0" "$EXIT_CODE"
-    assert_contains "Governance alert while the quota throttle holds" "$OUTPUT" "could not check this tool output"
+    assert_empty "No discard alert while the quota throttle holds" "$OUTPUT"
     rm -rf "$TMP_CAP"
 fi
 

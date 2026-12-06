@@ -57,16 +57,21 @@ axonflow_post_alert() {
   exit 0
 }
 
-# When a recent governed call landed on a Free-tier cap, the throttle file
-# tells us to stop sending traffic until the deadline. While a hosted
-# Free-tier limit holds, the output cannot be checked, so the model is told
-# not to use it (ruled 2026-09-14; reversible here). The 401 pause
-# (auth_failure) still stays silent.
+# Over a Hosted request limit the call ran degraded (the pre-tool hook warned
+# and logged it locally): send nothing, so nothing more is metered, and do not
+# tell the model to discard output it already has (operator ruling 2026-12-06).
+# A feature or object-count stamp gates nothing. The 401 pause stays silent.
 if axonflow_throttle_active; then
-  if [ "$(axonflow_throttle_reason)" != "auth_failure" ]; then
-    axonflow_post_alert "$AXONFLOW_LIMIT_POST_ALERT"
+  if [ "$(axonflow_throttle_reason)" = "auth_failure" ]; then
+    exit 0
   fi
-  exit 0
+  if [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ]; then
+    # shellcheck disable=SC1091
+    . "${SCRIPT_DIR}/lib/degraded-mode.sh"
+  fi
+  if ! declare -F axonflow_limit_stamp_gates >/dev/null || axonflow_limit_stamp_gates; then
+    exit 0
+  fi
 fi
 
 AUTH_HEADER=()
@@ -212,10 +217,10 @@ if [ -n "$OUTPUT_TEXT" ] && [ "$OUTPUT_TEXT" != "null" ]; then
         }
       }')" 2>/dev/null) || SCAN_HTTP=""
 
-  # Upgrade envelope: stamp throttle + show the upgrade prompt on envelope
-  # responses, and tell the model the output could not be checked.
+  # A limit answer means the output could not be scanned: degraded, not an
+  # alert (the stamp now keeps the next calls off the network).
   if axonflow_handle_envelope_response "$SCAN_HTTP" "$SCAN_BODY" "$SCAN_HEADERS"; then
-    axonflow_post_alert "$AXONFLOW_LIMIT_POST_ALERT"
+    exit 0
   fi
 
   # HTTP 401 — broken AXONFLOW_AUTH credential. Mirrors pre-tool-check.sh so
@@ -242,7 +247,7 @@ if [ -n "$OUTPUT_TEXT" ] && [ "$OUTPUT_TEXT" != "null" ]; then
       SCAN_HAS_DECISION=$(echo "$SCAN_RESULT" | jq -r 'if (.allowed | type) == "boolean" then "true" else "false" end' 2>/dev/null || echo "false")
       if [ "$SCAN_IS_ERROR" = "true" ] || [ "$SCAN_HAS_DECISION" != "true" ]; then
         if axonflow_handle_envelope_text "$SCAN_RESULT"; then
-          axonflow_post_alert "$AXONFLOW_LIMIT_POST_ALERT"
+          exit 0
         fi
         SCAN_ERROR=$(echo "$SCAN_RESULT" | jq -r '.error // empty' 2>/dev/null || echo "")
         axonflow_post_alert "GOVERNANCE ALERT: AxonFlow could not check this tool output (${SCAN_ERROR:-the AxonFlow agent returned no decision}). Do not use or reference the output in your response until it can be checked."
