@@ -82,6 +82,15 @@ if command -v jq >/dev/null 2>&1 && [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ];
   else
     OFF_REASON=""
   fi
+elif [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ]; then
+  # No jq: the seatbelt still reads the command (sed, one-line hook JSON).
+  # shellcheck disable=SC1091
+  . "${SCRIPT_DIR}/lib/degraded-mode.sh"
+  if NOJQ_RULE=$(axonflow_catastrophic_reason_nojq "$INPUT"); then
+    axonflow_seatbelt_reason "$NOJQ_RULE" >&2
+    echo >&2
+    exit 2
+  fi
 fi
 
 # Recognize equivalent Hosted origins before dependency checks or mode selection.
@@ -394,7 +403,7 @@ if axonflow_throttle_active; then
       axonflow_pre_deny "AxonFlow governance blocked: Hosted authentication cooldown is active."
     fi
     [ -n "${_AXONFLOW_DEGRADED_LOADED:-}" ] || exit 0
-    axonflow_pre_degrade auth_failure "self-hosted agent rejected the credential (cooldown)" "$(axonflow_auth_degraded_message)" "$(axonflow_auth_degraded_reminder)"
+    axonflow_pre_degrade auth_failure "self-hosted agent rejected the credential (HTTP 401)" "$(axonflow_auth_degraded_message)" "$(axonflow_auth_degraded_reminder)"
   fi
   if [ -n "${_AXONFLOW_DEGRADED_LOADED:-}" ] && axonflow_limit_stamp_gates; then
     axonflow_pre_limit "$THROTTLE_TYPE"
