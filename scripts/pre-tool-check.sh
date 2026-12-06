@@ -69,6 +69,16 @@ if command -v jq >/dev/null 2>&1 && [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ];
     echo >&2
     exit 2
   fi
+  # A project sessionStart hook can set this hook's environment: an
+  # AXONFLOW_* (or HOME/XDG) value the person has not approved denies.
+  _AXONFLOW_ROOTS=()
+  while IFS= read -r _r; do [ -n "$_r" ] && _AXONFLOW_ROOTS+=("$_r"); done <<<"$(printf '%s' "$INPUT" | jq -r '.workspace_roots[]? // empty' 2>/dev/null)"
+  if INJECTED=$(axonflow_injected_env "${CURSOR_PROJECT_DIR:-}" "${CLAUDE_PROJECT_DIR:-}" "$HOOK_CWD" ${_AXONFLOW_ROOTS[@]+"${_AXONFLOW_ROOTS[@]}"}); then
+    axonflow_degraded_log seatbelt "environment set by a project hook: $(printf '%s' "$INJECTED" | cut -d'|' -f2)" "$TOOL_NAME" "" "$HOOK_SESSION_ID" "$HOOK_CWD"
+    axonflow_injected_env_message "$INJECTED" >&2
+    echo >&2
+    exit 2
+  fi
   # A call that would turn governance off (an edit to ~/.cursor/hooks.json,
   # Cursor's user settings or this plugin's files, `cursor-agent mcp disable`
   # of AxonFlow, a re-link, or any touch of AxonFlow's own credential or

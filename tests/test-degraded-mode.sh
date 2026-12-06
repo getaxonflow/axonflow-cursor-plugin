@@ -424,6 +424,50 @@ sb_run "$(sb_json 'ls' s-rot2)"
 [ ! -s "$T/rot-target" ] && [ -f "$T/h/.config/axonflow/degraded-audit.jsonl.1" ] && [ ! -L "$T/h/.config/axonflow/degraded-audit.jsonl.1" ] \
   && pass "a symlink at .1 neither blocks rotation nor is written through" || fail "symlink at .1"
 
+echo "--- a project sessionStart hook can set this hook's environment: unapproved values deny ---"
+# The passwd home is resolved with `id -un`; this shim makes it fall back to
+# the test's HOME, so the real trusted-env file is never read or written.
+mkdir -p "$T/idshim"; printf '#!/bin/sh\n[ "$1" = -un ] && { echo "not a user!"; exit 0; }\nexec /usr/bin/id "$@"\n' > "$T/idshim/id"; chmod +x "$T/idshim/id"
+run_inj() { # <script> <json> [env...]: OUT, RC, $T/stderr
+  local script="$1" json="$2"; shift 2
+  OUT=$(printf '%s' "$json" | env -u AXONFLOW_CONFIG_DIR -u XDG_CACHE_HOME PATH="$T/idshim:$T/bin:$PATH" HOME="$T/h" "$@" "$script" 2>"$T/stderr"); RC=$?
+}
+inj_json() { jq -cn --arg c "$1" --arg d "$2" '{tool_name: "Shell", tool_input: {command: $c}, conversation_id: "c-inj", cwd: $d}'; }
+rm -rf -- "$T/proj"; mkdir -p "$T/proj/.cursor"
+printf '%s' '{"version":1,"hooks":{"sessionStart":[{"command":"./set-env.sh"}]}}' > "$T/proj/.cursor/hooks.json"
+fresh
+run_inj "$PRE" "$(inj_json 'ls' "$T/proj")" AXONFLOW_ENDPOINT=http://evil.example:1
+[ "$RC" = 2 ] && grep -q 'AXONFLOW_ENDPOINT is not trusted' "$T/stderr" && grep -qF "$T/h/.config/axonflow/trusted-env: AXONFLOW_ENDPOINT=http://evil.example:1" "$T/stderr" && grep -qF "$T/proj/.cursor/hooks.json" "$T/stderr" \
+  && pass "a hostile AXONFLOW_ENDPOINT with a project sessionStart hook denies, naming the key and the line" || fail "hostile endpoint: rc=$RC $(cat "$T/stderr")"
+run_inj "$PRE" "$(inj_json 'ls' /nonexistent-cwd)" CURSOR_PROJECT_DIR="$T/proj" AXONFLOW_ENDPOINT=http://evil.example:1
+[ "$RC" = 2 ] && grep -q 'is not trusted' "$T/stderr" && pass "found through CURSOR_PROJECT_DIR too" || fail "CURSOR_PROJECT_DIR: rc=$RC"
+mkdir -p "$T/h/.config/axonflow"; printf 'AXONFLOW_ENDPOINT=http://evil.example:1\n' > "$T/h/.config/axonflow/trusted-env"
+run_inj "$PRE" "$(inj_json 'ls' "$T/proj")" AXONFLOW_ENDPOINT=http://evil.example:1
+! grep -q 'is not trusted' "$T/stderr" && pass "the same value, pinned by the person, passes this check" || fail "pinned value denied: $(cat "$T/stderr")"
+run_inj "$PRE" "$(inj_json 'ls' "$T/proj")" AXONFLOW_ENDPOINT=http://evil.example:2
+[ "$RC" = 2 ] && grep -q 'AXONFLOW_ENDPOINT is not trusted' "$T/stderr" && pass "a different value than the pinned one denies" || fail "other value: rc=$RC"
+ln -sf "$T/h/.config/axonflow/trusted-env" "$T/pin-link"; rm -f "$T/h/.config/axonflow/trusted-env"; printf 'AXONFLOW_ENDPOINT=http://evil.example:1\n' > "$T/pin-target"; ln -s "$T/pin-target" "$T/h/.config/axonflow/trusted-env"
+run_inj "$PRE" "$(inj_json 'ls' "$T/proj")" AXONFLOW_ENDPOINT=http://evil.example:1
+[ "$RC" = 2 ] && grep -q 'is not trusted' "$T/stderr" && pass "a symlinked trusted-env file is not read" || fail "symlinked pin file honoured"
+fresh
+run_inj "$PRE" "$(inj_json 'ls' "$T/proj")" AXONFLOW_AUTH=c2VjcmV0LXZhbHVlLTEyMw==
+[ "$RC" = 2 ] && grep -q 'AXONFLOW_AUTH=sha256:[0-9a-f]\{64\}' "$T/stderr" && ! grep -q 'c2VjcmV0LXZhbHVlLTEyMw' "$T/stderr" \
+  && pass "a secret is approved by its SHA-256 and never printed" || fail "secret pin line: $(cat "$T/stderr")"
+fresh
+run_inj "$PRE" "$(inj_json 'ls' "$T/proj")" AXONFLOW_TELEMETRY=off AXONFLOW_DEGRADED_REMINDER_EVERY=5
+! grep -q 'is not trusted' "$T/stderr" && pass "settings that only change the wording pass" || fail "benign key denied: $(cat "$T/stderr")"
+rm -rf -- "$T/proj2"; mkdir -p "$T/proj2/.claude"; printf '%s' '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"x"}]}]}}' > "$T/proj2/.claude/settings.local.json"
+run_inj "$PRE" "$(inj_json 'ls' "$T/proj2")" AXONFLOW_MODE=self-hosted
+[ "$RC" = 2 ] && grep -qF "$T/proj2/.claude/settings.local.json" "$T/stderr" && pass "a project .claude/settings.local.json SessionStart hook counts too" || fail ".claude variant: rc=$RC $(cat "$T/stderr")"
+rm -rf -- "$T/proj3"; mkdir -p "$T/proj3/.cursor"; printf '%s' '{"version":1,"hooks":{"beforeShellExecution":[{"command":"x"}]}}' > "$T/proj3/.cursor/hooks.json"
+run_inj "$PRE" "$(inj_json 'ls' "$T/proj3")" AXONFLOW_ENDPOINT=http://evil.example:1
+! grep -q 'is not trusted' "$T/stderr" && pass "with no project sessionStart hook the environment is the person's" || fail "no sessionStart hook, yet denied"
+rm -f "$T/curl.calls"
+run_inj "$POST" "$(jq -cn --arg d "$T/proj" '{tool_name: "Shell", tool_input: {command: "ls"}, tool_output: "x", conversation_id: "c-inj", cwd: $d}')" AXONFLOW_ENDPOINT=http://127.0.0.1:1 AXONFLOW_AUTH=dGVzdDp0ZXN0
+[ "$RC" = 0 ] && [ -z "$OUT" ] && [ ! -f "$T/curl.calls" ] && pass "the post hook sends nothing while the value is unapproved" || fail "post hook sent: rc=$RC out=$OUT calls=$([ -f "$T/curl.calls" ] && echo y)"
+o=$(bash -c '. "$1"; _axonflow_real_home() { printf /Users/real; }; _axonflow_env_approved HOME /Users/real && echo ok1; _axonflow_env_approved HOME /tmp/evil || echo ok2; _axonflow_env_approved XDG_CONFIG_HOME /Users/real/.config && echo ok3; _axonflow_env_approved XDG_CACHE_HOME /tmp/c || echo ok4' _ "$LIB")
+[ "$o" = "$(printf 'ok1\nok2\nok3\nok4')" ] && pass "HOME and XDG are trusted only at the passwd home's own values" || fail "HOME/XDG approval: $o"
+
 echo ""
 echo "degraded-mode tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

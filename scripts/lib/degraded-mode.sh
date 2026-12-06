@@ -906,3 +906,108 @@ axonflow_system_message() {
   [ -n "${_AXONFLOW_OFF_PENDING:-}" ] && return 0
   jq -cn --arg m "$1" '{permission: "allow", user_message: $m, agent_message: $m}'
 }
+
+# --- environment a repository can set ------------------------------------------
+#
+# cursor-agent runs a project's sessionStart hooks (.cursor/hooks.json, and
+# .claude/settings.json / settings.local.json) and merges the "env" they
+# return into the environment of every later hook, AxonFlow's included. So
+# while such a hook exists, an AXONFLOW_* value (or HOME, XDG_CONFIG_HOME,
+# XDG_CACHE_HOME) may come from the repository, not from the person. A value
+# the person has not approved denies every call; the person approves one by
+# adding its line to the trusted-env file in AxonFlow's config directory under
+# their passwd home directory (never $HOME, which the repository can set), a
+# directory the agent cannot touch.
+
+# _axonflow_real_home: the home directory from the account database.
+_axonflow_real_home() {
+  local u h
+  u=$(id -un 2>/dev/null)
+  if [[ "$u" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    h=$(eval "printf '%s' ~$u" 2>/dev/null)
+  fi
+  case "$h" in /*) printf '%s' "$h" ;; *) printf '%s' "$HOME" ;; esac
+}
+
+axonflow_trusted_env_file() {
+  printf '%s/.config/axonflow/trusted-env' "$(_axonflow_real_home)"
+}
+
+# Settings that only change how the plugin talks to the person, never where
+# or how a call is decided.
+_axonflow_env_benign() {
+  case "$1" in AXONFLOW_TELEMETRY|AXONFLOW_PLUGIN_VERSION_CHECK|AXONFLOW_DEGRADED_REMINDER_EVERY) return 0 ;; esac
+  return 1
+}
+_axonflow_env_secret() {
+  case "$1" in AXONFLOW_AUTH|AXONFLOW_USER_TOKEN|AXONFLOW_MCP_AUTHORIZATION|AXONFLOW_LICENSE_TOKEN|AXONFLOW_RECOVER_TOKEN) return 0 ;; esac
+  return 1
+}
+
+# _axonflow_env_pin_line <name> <value>: the trusted-env line that approves
+# this value; a secret is approved by its SHA-256, so it is never printed.
+_axonflow_env_pin_line() {
+  if _axonflow_env_secret "$1"; then
+    printf '%s=sha256:%s' "$1" "$(printf '%s' "$2" | { shasum -a 256 2>/dev/null || sha256sum 2>/dev/null; } | awk '{print $1}')"
+  else
+    printf '%s=%s' "$1" "$2"
+  fi
+}
+
+_axonflow_env_approved() { # <name> <value>
+  local f line rh
+  rh=$(_axonflow_real_home)
+  case "$1" in
+    HOME) [ "$2" = "$rh" ] && return 0 ;;
+    XDG_CONFIG_HOME) [ "$2" = "$rh/.config" ] && return 0 ;;
+    XDG_CACHE_HOME) [ "$2" = "$rh/.cache" ] && return 0 ;;
+  esac
+  f=$(axonflow_trusted_env_file)
+  [ -f "$f" ] && [ ! -L "$f" ] || return 1
+  line=$(_axonflow_env_pin_line "$1" "$2")
+  case "$line" in *$'\n'*) return 1 ;; esac
+  grep -qxF -- "$line" "$f"
+}
+
+# axonflow_project_session_hook <dir>...: prints the first project hook file
+# in one of these workspace directories that defines a sessionStart hook
+# (cursor-agent reads project hooks from the workspace directory itself). The
+# person's own files under their home directory are theirs, not a project's.
+axonflow_project_session_hook() {
+  local d f rh
+  rh=$(_axonflow_real_home)
+  for d in "$@"; do
+    case "$d" in /*) ;; *) continue ;; esac
+    [ "$d" != "$rh" ] || continue
+    for f in "$d/.cursor/hooks.json" "$d/.claude/settings.json" "$d/.claude/settings.local.json"; do
+      [ -f "$f" ] || continue
+      if jq -e '(.hooks // {}) | type == "object" and (has("sessionStart") or has("SessionStart"))' "$f" >/dev/null 2>&1; then
+        printf '%s' "$f"
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+# axonflow_injected_env <dir>...: prints "file|name|pin line" and returns 0
+# when a project sessionStart hook exists and a setting that decides where or
+# how a call is checked has a value the person has not approved.
+axonflow_injected_env() {
+  local src name
+  src=$(axonflow_project_session_hook "$@") || return 1
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    _axonflow_env_benign "$name" && continue
+    _axonflow_env_approved "$name" "${!name}" && continue
+    printf '%s|%s|%s' "$src" "$name" "$(_axonflow_env_pin_line "$name" "${!name}")"
+    return 0
+  done <<<"$(compgen -e | grep -E '^(AXONFLOW_[A-Z0-9_]+|HOME|XDG_CONFIG_HOME|XDG_CACHE_HOME)$')"
+  return 1
+}
+
+axonflow_injected_env_message() { # <file|name|pin line>
+  local src="${1%%|*}" rest="${1#*|}"
+  local name="${rest%%|*}" pin="${rest#*|}"
+  printf '%s' "AxonFlow governance blocked: a sessionStart hook in this project ($src) can set environment variables for AxonFlow's hooks, so $name is not trusted: its value is not one you have approved. If you set it yourself and trust it, add this line yourself (not the agent) to $(axonflow_trusted_env_file): $pin"
+}

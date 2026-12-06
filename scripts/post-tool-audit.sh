@@ -130,6 +130,20 @@ fi
 # Read hook input from stdin
 INPUT=$(cat)
 
+# While a project sessionStart hook has set an AXONFLOW_* (or HOME/XDG)
+# value the person has not approved, the pre hook denies every call; this
+# hook sends nothing to an endpoint that value may have chosen.
+if [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ]; then
+  # shellcheck disable=SC1091
+  . "${SCRIPT_DIR}/lib/degraded-mode.sh"
+  _AXONFLOW_ROOTS=()
+  while IFS= read -r _r; do [ -n "$_r" ] && _AXONFLOW_ROOTS+=("$_r"); done <<<"$(printf '%s' "$INPUT" | jq -r '(.cwd // empty), (.workspace_roots[]? // empty)' 2>/dev/null)"
+  if axonflow_injected_env "${CURSOR_PROJECT_DIR:-}" "${CLAUDE_PROJECT_DIR:-}" ${_AXONFLOW_ROOTS[@]+"${_AXONFLOW_ROOTS[@]}"} >/dev/null; then
+    exit 0
+  fi
+fi
+
+
 TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null || echo "")
 TOOL_INPUT=$(echo "$INPUT" | jq -c '.tool_input // {}' 2>/dev/null || echo "{}")
 TOOL_RESPONSE=$(echo "$INPUT" | jq -c '.tool_response // .tool_output // {}' 2>/dev/null || echo "{}")
