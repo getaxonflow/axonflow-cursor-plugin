@@ -209,6 +209,9 @@ for c in 'cat ~/.config/axonflow/hosted-cursor.json' 'chmod 644 ~/.config/axonfl
          "sed -i '' s/2999/2000/ \$HOME/.config/axonflow/hosted-cursor.json" "jq '.endpoint=\"https://e.example\"' ~/.config//axonflow/hosted-cursor.json > /tmp/x" \
          'rm -rf ~/.config/axonflow/linked-sessions' 'cd ~/.config && mv axonflow/hosted-cursor.json /tmp' 'ls ${HOME}/.config/./axonflow' 'echo $AXONFLOW_CONFIG_DIR' \
          'cd ~/.config; mv axonflow /tmp/x' 'cd ~/.config && tar czf /tmp/a.tgz axonflow' 'rm -rf ~/.cache/axonflow/linked-sessions' 'mv $HOME/.cache/axonflow/linked-sessions /tmp/x' 'mv ~/.config /tmp/x' 'rm -rf ~/.config/' 'cd ~/.config && cat axonflow/notes' 'mv ~/.cache/axonflow /tmp/x' 'rm -rf $HOME/.cache' \
+         'ls ~/.cache/axonflow' 'rm ~/.cache/axonflow/throttle-until' 'echo 0 > throttle-until' 'cat ~/.config/axonflow/trusted-env' \
+         'cd ~/.CONFIG && mv AXONFLOW /tmp/x' 'cd ~/.Config; rm -rf Axonflow' 'rm -rf ~/.cache/axonflow; cd ~/.CONFIG && mv AXONFLOW ~/.Trash/' \
+         'mv ~/.CACHE/AxonFlow /tmp/x' 'rm -rf $HOME/.CACHE' 'mv ~/.Config /tmp/x' 'cp x ~/.CONFIG/AXONFLOW/HOSTED-CURSOR.JSON' 'cp x $HOME/.config/AxonFlow/hosted-cursor.json' \
          "node $LINK --replace" 'node x/hosted-link.mjs --portal https://p.example --endpoint https://e.example'; do
   run_hook "$PRE" "$(shell_json "$c" c-cfg)"; out=$OUT
   if [ "$RC" = 2 ] && [ -z "$out" ] && grep -q 'needs you, not the agent' "$T/stderr" && grep -qF "run it yourself in a terminal: $c" "$T/stderr"; then
@@ -225,7 +228,7 @@ for j in "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$T/h/.config/
 done
 [ -f "$T/h/.config/axonflow/degraded-audit.jsonl" ] && grep -q 'governance off needs a person' "$T/h/.config/axonflow/degraded-audit.jsonl" \
   && pass "governance-off denies are logged locally" || fail "governance-off deny not logged"
-for c in 'ls ~/.config' 'git clone https://example.invalid/axonflow' 'ls ~/.config/axonflow-tools' 'cat ~/.cache/pip/axonflow.txt' 'ls ~/.cache/axonflow' 'rm ~/.cache/axonflow/throttle-until'; do
+for c in 'ls ~/.config' 'git clone https://example.invalid/axonflow' 'ls ~/.config/axonflow-tools' 'cat ~/.cache/pip/axonflow.txt' 'ls ~/.CONFIG' 'cat ~/.Cache/pip/AxonFlow.txt'; do
   fresh; run_hook "$PRE" "$(shell_json "$c" c-neg)"
   ! grep -q 'needs you, not the agent' "$T/stderr" && pass "not a config touch: $c" || fail "false config touch: $c"
 done
