@@ -20,6 +20,12 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 if [ -z "${AXONFLOW_ENDPOINT:-}" ] && [ -z "${AXONFLOW_AUTH:-}" ]; then
   ENDPOINT="https://try.getaxonflow.com"
   AXONFLOW_MODE="community-saas"
+  # Test-harness override, the same as pre-tool-check.sh's: a Hosted-mode test
+  # of this hook talks to a local mock, never the production Agent.
+  # Production code paths leave AXONFLOW_HARNESS unset.
+  if [ "${AXONFLOW_HARNESS:-}" = "1" ] && [ -n "${AXONFLOW_HARNESS_AGENT_ENDPOINT:-}" ]; then
+    ENDPOINT="$AXONFLOW_HARNESS_AGENT_ENDPOINT"
+  fi
 else
   ENDPOINT="${AXONFLOW_ENDPOINT:-http://localhost:8080}"
   AXONFLOW_MODE="self-hosted"
@@ -57,21 +63,38 @@ axonflow_post_alert() {
   exit 0
 }
 
-# Over a Hosted request limit the call ran degraded (the pre-tool hook warned
-# and logged it locally): send nothing, so nothing more is metered, and do not
-# tell the model to discard output it already has (operator ruling 2026-12-06).
-# A feature or object-count stamp gates nothing. The 401 pause stays silent.
+# In Hosted mode the throttle stamp never skips the output scan (a stamp is a
+# file the agent can write). Self-hosted, while a fresh per-minute stamp holds
+# (axonflow_limit_stamp_gates), send nothing and alert. The 401 pause stays
+# silent while it is fresh (axonflow_auth_stamp_gates: at most 300 s old, a
+# deadline at most 300 s ahead); a forged or stale one is ignored.
+SKIP_SCAN_FOR_LIMIT=""
 if axonflow_throttle_active; then
-  if [ "$(axonflow_throttle_reason)" = "auth_failure" ]; then
-    exit 0
-  fi
   if [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ]; then
     # shellcheck disable=SC1091
     . "${SCRIPT_DIR}/lib/degraded-mode.sh"
-  fi
-  if ! declare -F axonflow_limit_stamp_gates >/dev/null || axonflow_limit_stamp_gates; then
+    if [ "$(axonflow_throttle_reason)" = "auth_failure" ]; then
+      if axonflow_auth_stamp_gates; then exit 0; fi
+    elif axonflow_limit_stamp_gates; then
+      SKIP_SCAN_FOR_LIMIT=1
+    fi
+  elif [ "$(axonflow_throttle_reason)" = "auth_failure" ]; then
     exit 0
   fi
+fi
+
+# axonflow_post_limit: the scan was refused over a limit. In Hosted the call
+# ran degraded (the pre-tool hook warned and logged it locally), so nothing is
+# said and the model keeps the output it has (operator ruling 2026-12-06); a
+# self-hosted operator's own limit keeps the alert.
+axonflow_post_limit() {
+  if [ "$AXONFLOW_MODE" = "community-saas" ]; then
+    exit 0
+  fi
+  axonflow_post_alert "GOVERNANCE ALERT: AxonFlow could not check this tool output (the AxonFlow agent reported a limit). Do not use or reference the output in your response until it can be checked."
+}
+if [ -n "$SKIP_SCAN_FOR_LIMIT" ]; then
+  axonflow_post_limit
 fi
 
 AUTH_HEADER=()
@@ -220,6 +243,9 @@ if [ -n "$OUTPUT_TEXT" ] && [ "$OUTPUT_TEXT" != "null" ]; then
   # A limit answer means the output could not be scanned: degraded, not an
   # alert (the stamp now keeps the next calls off the network).
   if axonflow_handle_envelope_response "$SCAN_HTTP" "$SCAN_BODY" "$SCAN_HEADERS"; then
+    axonflow_post_limit
+  fi
+  if [ "$SCAN_HTTP" = "402" ] && [ "$AXONFLOW_MODE" = "community-saas" ]; then
     exit 0
   fi
 
@@ -247,7 +273,7 @@ if [ -n "$OUTPUT_TEXT" ] && [ "$OUTPUT_TEXT" != "null" ]; then
       SCAN_HAS_DECISION=$(echo "$SCAN_RESULT" | jq -r 'if (.allowed | type) == "boolean" then "true" else "false" end' 2>/dev/null || echo "false")
       if [ "$SCAN_IS_ERROR" = "true" ] || [ "$SCAN_HAS_DECISION" != "true" ]; then
         if axonflow_handle_envelope_text "$SCAN_RESULT"; then
-          exit 0
+          axonflow_post_limit
         fi
         SCAN_ERROR=$(echo "$SCAN_RESULT" | jq -r '.error // empty' 2>/dev/null || echo "")
         axonflow_post_alert "GOVERNANCE ALERT: AxonFlow could not check this tool output (${SCAN_ERROR:-the AxonFlow agent returned no decision}). Do not use or reference the output in your response until it can be checked."

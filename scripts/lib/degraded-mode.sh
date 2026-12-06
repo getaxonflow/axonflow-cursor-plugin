@@ -5,7 +5,13 @@
 # the call RUNS with a clear warning instead of being blocked:
 #   - unlinked: Hosted mode with no linked credential (never linked, or the
 #     saved credential is missing, expired or unreadable);
-#   - limit:    the tenant is over a Hosted limit (a 429 or a limit envelope).
+#   - limit:    the tenant is over a Hosted limit (a 429 or a limit envelope),
+#               or Hosted answered 402 (no active plan; detail payment_required).
+# Only Hosted degrades; a self-hosted deployment keeps blocking over its own
+# limits. In Hosted mode the throttle stamp never lets a call skip its check
+# (it is a file the agent can write): it only words the warning
+# (axonflow_plausible_deadline). Self-hosted, a fresh per-minute stamp denies
+# for at most 120 s without a request (axonflow_limit_stamp_gates).
 # Each such call is recorded locally (axonflow_degraded_log), so it can be
 # reconciled later, and the warning is shown once per session, then as a short
 # reminder every AXONFLOW_DEGRADED_REMINDER_EVERY calls (default 20).
@@ -223,7 +229,8 @@ axonflow_catastrophic_reason() {
 # axonflow_degraded_log <kind> <detail> <tool_name> <statement> <session_id> <cwd>
 # Appends one JSON line to ~/.config/axonflow/degraded-audit.jsonl (0600,
 # directory 0700; AXONFLOW_CONFIG_DIR is honored), so calls that ran without
-# governance can be reconciled later. <kind> is unlinked, limit or seatbelt;
+# governance can be reconciled later. <kind> is unlinked, limit, seatbelt,
+# host_management or read_only (the shared vocabulary of every AxonFlow plugin);
 # <statement> is what the hook sends to check_policy: only its SHA-256 and its
 # first 500 characters are kept. Append-only: the plugin never rotates or
 # deletes this file. Never fails the hook.
@@ -339,31 +346,158 @@ axonflow_seatbelt_reason() {
 
 # --- recovery from inside a session ----------------------------------------
 
+# axonflow_shell_command <tool_name> <tool_input_json>: the shell command of a
+# shell tool call (Cursor names its shell tool Shell; Bash is kept for parity).
+axonflow_shell_command() {
+  local cmd
+  case "$1" in Bash|Shell) ;; *) return 1 ;; esac
+  cmd=$(printf '%s' "$2" | jq -r '.command // empty' 2>/dev/null) || return 1
+  [ -n "$cmd" ] || return 1
+  printf '%s' "$cmd"
+}
+
 # axonflow_host_management_command <tool_name> <tool_input_json>: 0 when the
-# call is ONE shell command (no separators) that fixes or manages this
-# plugin from inside Cursor: this plugin's own link command
-# (node .../hosted-link.mjs) or the Cursor CLI's MCP management
-# (cursor-agent mcp ...). Such a command is never denied and never checked,
-# so a session can always link or fix the plugin. (Cursor has no CLI that
-# disables a plugin; that is the toggle in Cursor Settings, which no hook sees.)
+# call is exactly one command on a fixed allow-list, which runs with no policy
+# check so a session can always see the plugin's state or link it:
+#   - `cursor-agent mcp list` (the bare `cursor-agent` on PATH only);
+#   - `node <this plugin>/scripts/hosted-link.mjs` at its exact path, with no
+#     argument or `--help` (with no argument it refuses to replace a
+#     credential).
+# An exact match only: no separator, substitution, glob, other path or other
+# argument. Turning governance OFF is never on this list
+# (axonflow_governance_off_reason); Cursor has no CLI that disables a plugin.
 axonflow_host_management_command() {
-  local tool="$1" input="$2" cmd w0 w1
-  case "$tool" in Bash|Shell) ;; *) return 1 ;; esac
-  cmd=$(printf '%s' "$input" | jq -r '.command // empty' 2>/dev/null) || return 1
-  case "$cmd" in *[\;\&\|\`\$\(\)\{\}\<\>]*|*$'\n'*|*$'\r'*) return 1 ;; esac
-  read -r w0 w1 _ <<<"$cmd"
-  w1="${w1//\"/}"; w1="${w1//\'/}"
-  case "${w0##*/}" in
-    node) case "$w1" in */scripts/hosted-link.mjs|scripts/hosted-link.mjs) return 0 ;; esac ;;
-    cursor-agent) case "$w1" in mcp) return 0 ;; esac ;;
+  local tool="$1" input="$2" cmd dir w
+  local -a words=()
+  cmd=$(axonflow_shell_command "$tool" "$input") || return 1
+  case "$cmd" in *[\;\&\|\`\$\(\)\{\}\<\>\*\?\~\\]*|*$'\n'*|*$'\r'*) return 1 ;; esac
+  read -r -a words <<<"$cmd"
+  for w in "${!words[@]}"; do
+    case "${words[$w]}" in \"*\"|\'*\') words[w]="${words[$w]:1:${#words[$w]}-2}" ;; esac
+  done
+  dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)"
+  case "${#words[@]}:${words[*]}" in
+    "3:cursor-agent mcp list") return 0 ;;
+    "2:node $dir/hosted-link.mjs"|"3:node $dir/hosted-link.mjs --help") return 0 ;;
   esac
   return 1
+}
+
+# axonflow_normalize_paths <text>: <text> with the home directory spelled
+# out (`~/`, `$HOME`, `${HOME}`) and every path's `//`, `/./` and `x/../`
+# collapsed, so a governance path is matched however it is written.
+axonflow_normalize_paths() {
+  local t="$1" prev
+  t="${t//\$\{HOME\}/$HOME}"
+  t="${t//\$HOME/$HOME}"
+  t=$(printf '%s' "$t" | sed -E "s#(^|[[:space:]=:'\"])~/#\\1${HOME//#/\\#}/#g")
+  while :; do
+    prev="$t"
+    t=$(printf '%s' "$t" | sed -E -e 's#//+#/#g' -e 's#/\./#/#g' -e 's#/\.$#/#' -e 's#/[^/[:space:]]+/\.\./#/#' -e 's#/[^/[:space:]]+/\.\.([[:space:]]|$)#/\1#')
+    [ "$t" = "$prev" ] && break
+  done
+  printf '%s' "$t"
+}
+
+# _axonflow_config_dir: AxonFlow's config directory (credentials, the local
+# log, the linked-session markers), normalized.
+_axonflow_config_dir() {
+  axonflow_normalize_paths "${_AXONFLOW_DEGRADED_LOG_DIR%/}"
+}
+
+# _axonflow_governance_path <path text>: 0 when the (normalized) text names a
+# file whose change can switch AxonFlow governance off in Cursor: the
+# user-level ~/.cursor/hooks.json (a project's own .cursor/hooks.json is
+# not), Cursor's user settings and state (Cursor/User/..., where the plugin
+# toggle lives), or this installed plugin.
+_axonflow_governance_path() {
+  local dir t
+  dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)"
+  t=$(axonflow_normalize_paths "$1")
+  printf '%s' "$t" | grep -Eq 'Cursor/User/' && return 0
+  printf '%s' "$t" | grep -Fq "$HOME/.cursor/hooks.json" && return 0
+  [ -n "$dir" ] && [ "$dir" != / ] && printf '%s' "$t" | grep -Fq "$dir"
+}
+
+# _axonflow_touches_config <path text>: 0 when the (normalized) text names
+# AxonFlow's config directory (or the directory itself). Reading, moving,
+# chmod-ing or editing anything there (a credential, its expires_at or
+# endpoint, a linked-session marker) can turn a linked install into an
+# unlinked one, so it is the person's to do.
+_axonflow_touches_config() {
+  local t c
+  t=$(axonflow_normalize_paths "$1")
+  c=$(_axonflow_config_dir)
+  [ -n "$c" ] && [ "$c" != / ] || return 1
+  case "$t" in *"$c"/*|*"$c"|*"$c"[[:space:]\;\&\|\)\<\>\`\'\"]*) return 0 ;; esac
+  printf '%s' "$t" | grep -Eq '(^|[^A-Za-z0-9_])AXONFLOW_CONFIG_DIR([^A-Za-z0-9_]|$)' && return 0
+  # The files by name, so a relative path (cd ~/.config; ... axonflow/...)
+  # is caught too.
+  printf '%s' "$t" | grep -Eq '(^|[^A-Za-z0-9_.-])(axonflow/)?(hosted-[a-z-]+\.json|try-registration\.json|user-token\.json|linked-sessions)([^A-Za-z0-9_.-]|$)'
+}
+
+# axonflow_governance_off_reason <tool_name> <tool_input_json>: prints why and
+# returns 0 when a call would turn AxonFlow governance off or point it
+# elsewhere: a shell command that writes Cursor's hooks.json, its user
+# settings or this plugin's files, `cursor-agent mcp disable` of AxonFlow, or
+# a re-link with --replace, --endpoint or --portal; or a Write/Edit of those
+# files. Cursor runs a command its hook answers "ask" (cursor-agent
+# 2026.05.04 rejects a call only on "deny"), so such a call is denied, and
+# the deny names the Cursor Settings toggle for the person to use. Shell text
+# is matched whole (quotes and backslashes removed), so it is found inside
+# `bash -c`, `eval` or a chain.
+axonflow_governance_off_reason() {
+  local tool="$1" input="$2" cmd text f write='(^|[^a-z_-])(rm|mv|cp|ln|chmod|chown|sed|perl|tee|truncate|touch|install|dd|python3?|node|ruby|sqlite3)([^a-z_-]|$)|>'
+  case "$tool" in
+    Write|Edit|MultiEdit|NotebookEdit|StrReplace|Delete|edit_file|write_file|delete_file)
+      f=$(printf '%s' "$input" | jq -r '.file_path // .target_file // .path // .notebook_path // empty' 2>/dev/null)
+      [ -n "$f" ] || return 1
+      if _axonflow_touches_config "$f"; then
+        printf "config|it changes AxonFlow's saved credential or settings"; return 0
+      fi
+      if _axonflow_governance_path "$f"; then
+        printf "cursor|it changes AxonFlow's Cursor hooks, settings or plugin files"; return 0
+      fi
+      return 1
+      ;;
+  esac
+  cmd=$(axonflow_shell_command "$tool" "$input") || return 1
+  text=$(printf '%s' "$cmd" | tr -d "\"'\\\\")
+  text=$(axonflow_normalize_paths "$text")
+  if _axonflow_touches_config "$text"; then
+    printf "config|it touches AxonFlow's saved credential or settings"; return 0
+  fi
+  if printf '%s' "$text" | grep -q 'hosted-link\.mjs' && printf '%s' "$text" | grep -Eq -- '--(replace|endpoint|portal)([^a-z]|$)'; then
+    printf 'config|it re-links AxonFlow to another account or endpoint'; return 0
+  fi
+  if printf '%s' "$text" | grep -Eq '(^|[^a-z_-])cursor-agent[[:space:]]+mcp[[:space:]]+disable([^a-z]|$)' && printf '%s' "$text" | grep -qi 'axonflow'; then
+    printf 'cursor|it disables the AxonFlow MCP server in Cursor'; return 0
+  fi
+  if _axonflow_governance_path "$text" && printf '%s' "$text" | grep -Eq "$write" \
+    && ! axonflow_host_management_command "$tool" "$input"; then
+    printf "cursor|it changes AxonFlow's Cursor hooks, settings or plugin files"; return 0
+  fi
+  return 1
+}
+
+# axonflow_governance_off_deny <kind|reason> <command>: the deny text. A
+# change to Cursor's hooks, settings or the plugin names the Cursor Settings
+# toggle; a change to AxonFlow's own credential or settings names the exact
+# command, for the person to run themselves.
+axonflow_governance_off_deny() {
+  local kind="${1%%|*}" why="${1#*|}" fix
+  if [ "$kind" = config ]; then
+    fix="If you want it done, run it yourself in a terminal: $2"
+  else
+    fix="To turn AxonFlow governance off, turn the AxonFlow plugin off yourself in Cursor Settings."
+  fi
+  printf '%s' "AxonFlow: this needs you, not the agent, because $why. Cursor cannot ask for approval from this hook (it would run the call), so it is blocked. $fix"
 }
 
 # axonflow_recovery_hint: appended to every fail-closed deny, so a deny always
 # names a way out from inside the session.
 axonflow_recovery_hint() {
-  printf '%s' " To stop AxonFlow, turn the AxonFlow plugin off in Cursor Settings."
+  printf '%s' " To stop AxonFlow, turn the AxonFlow plugin off yourself in Cursor Settings."
 }
 
 # axonflow_read_only_tool <tool_name>: 0 for a Cursor tool that only reads.
@@ -375,6 +509,29 @@ axonflow_read_only_tool() {
   return 1
 }
 
+# axonflow_plausible_deadline <limit_type>: the throttle stamp's deadline,
+# printed only when the stamp is for this limit and not further away than
+# that limit can be (per_minute: 120 s; any other: 32 days). The stamp only
+# words the warning: it never decides whether a call is checked.
+axonflow_plausible_deadline() {
+  local f="${_AXONFLOW_THROTTLE_FILE:-${XDG_CACHE_HOME:-$HOME/.cache}/axonflow/throttle-until}" epoch type now max
+  read -r epoch type _ <"$f" 2>/dev/null || return 0
+  [[ "$epoch" =~ ^[0-9]{1,12}$ ]] || return 0
+  [ "$type" = "$1" ] || return 0
+  now=$(date -u +%s)
+  max=2764800; [ "$1" = per_minute ] && max=120
+  [ "$epoch" -gt "$now" ] && [ $((epoch - now)) -le "$max" ] && printf '%s' "$epoch"
+  return 0
+}
+
+# Hosted answered 402: no active plan.
+axonflow_payment_message() {
+  printf '%s' "AxonFlow governance is OFF: this Hosted account has no active plan. Tool calls are allowed, except a local catastrophic-command check, and they are logged locally to ${AXONFLOW_DEGRADED_LOG}. To turn governance on, complete checkout in the Hosted Portal: https://portal.try.getaxonflow.com/hosted/start."
+}
+axonflow_payment_reminder() {
+  printf '%s' "AxonFlow governance is still OFF (no active Hosted plan). Complete checkout: https://portal.try.getaxonflow.com/hosted/start."
+}
+
 # --- limit stamps -------------------------------------------------------------
 
 # axonflow_throttle_deadline: the epoch deadline in the shared throttle file.
@@ -382,29 +539,103 @@ axonflow_throttle_deadline() {
   awk 'NR==1 {print $1}' "${_AXONFLOW_THROTTLE_FILE:-${XDG_CACHE_HOME:-$HOME/.cache}/axonflow/throttle-until}" 2>/dev/null
 }
 
-# axonflow_limit_stamp_gates: 0 when the active (non-auth) throttle stamp is a
-# request limit that should keep this call off the network.
-#   - per-minute and plain rate limits gate until their own short deadline;
-#   - a day- or month-long request limit gates for at most 300 s after the
-#     stamp was written, then one real check re-probes (an upgrade or a reset
-#     is seen within five minutes, and a refused re-probe is not metered);
-#   - a feature or object-count limit (active policies, HITL approvals, ...)
-#     never gates tool calls.
+# axonflow_auth_stamp_gates: 0 while a FRESH auth-failure cooldown stamp
+# holds: written at most 300 s ago (not in the future) and with a deadline
+# at most 300 s ahead. Any other auth-failure stamp (a forged far deadline,
+# an old file) gates nothing: the call is checked over the network again.
+axonflow_auth_stamp_gates() {
+  local f="${_AXONFLOW_THROTTLE_FILE:-${XDG_CACHE_HOME:-$HOME/.cache}/axonflow/throttle-until}" type mtime now deadline
+  type=$(awk 'NR==1 {print $2}' "$f" 2>/dev/null)
+  [ "$type" = auth_failure ] || return 1
+  mtime=$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null)
+  now=$(date -u +%s)
+  [[ "$mtime" =~ ^[0-9]+$ ]] || return 1
+  [ "$mtime" -le "$now" ] && [ $((now - mtime)) -le 300 ] || return 1
+  deadline=$(awk 'NR==1 {print $1}' "$f" 2>/dev/null)
+  [[ "$deadline" =~ ^[0-9]{1,12}$ ]] && [ "$deadline" -gt "$now" ] && [ "$deadline" -le $((now + 300)) ]
+}
+
+# Self-hosted, the agent rejected this plugin's credential (HTTP 401): the
+# call runs (self-hosted keeps its fail-open), warned and logged locally.
+axonflow_auth_degraded_message() {
+  printf '%s' "AxonFlow governance is OFF: the self-hosted AxonFlow agent rejected this plugin's credential (HTTP 401). Tool calls are allowed, except a local catastrophic-command check, and they are logged locally to ${AXONFLOW_DEGRADED_LOG}. Fix AXONFLOW_AUTH to turn governance on."
+}
+axonflow_auth_degraded_reminder() {
+  printf '%s' "AxonFlow governance is still OFF (the self-hosted agent rejects the credential, HTTP 401). Fix AXONFLOW_AUTH."
+}
+
+# --- linked sessions -----------------------------------------------------------
+
+# A conversation that was governed with a linked Hosted credential must not
+# fall back to ungoverned when that credential later goes missing, unreadable,
+# expired or changed: that would let a session unlink itself. The marker
+# lives in AxonFlow's config directory, which the agent cannot touch
+# (axonflow_governance_off_reason).
+_axonflow_session_marker() {
+  local sid
+  sid=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9_.-' | cut -c1-128)
+  case "$sid" in ''|.|..) return 1 ;; esac
+  printf '%s/linked-sessions/%s' "$_AXONFLOW_DEGRADED_LOG_DIR" "$sid"
+}
+
+# axonflow_mark_linked_session <session_id>: records that this session ran
+# governed. Never fails the hook.
+axonflow_mark_linked_session() {
+  local m
+  m=$(_axonflow_session_marker "$1") || return 0
+  [ -f "$m" ] && return 0
+  (
+    umask 077
+    mkdir -p "${m%/*}" 2>/dev/null || exit 0
+    [ -L "${m%/*}" ] && exit 0
+    : > "$m" 2>/dev/null
+  ) || true
+  return 0
+}
+
+# axonflow_session_was_linked <session_id>: 0 when this session ran governed.
+axonflow_session_was_linked() {
+  local m
+  m=$(_axonflow_session_marker "$1") || return 1
+  [ -f "$m" ]
+}
+
+axonflow_relink_message() {
+  printf '%s' "AxonFlow governance blocked: this conversation started linked to AxonFlow, and its saved credential is no longer valid (missing, unreadable, expired or changed). Governance does not switch off mid-conversation. Re-link yourself in a terminal: $(axonflow_link_command)"
+}
+
+# axonflow_limit_stamp_gates: 0 when the active (non-auth) throttle stamp
+# should keep this call off the network. Self-hosted only (in Hosted mode no
+# stamp gates: every call is checked, and only the server's answer to it
+# degrades it). Only a per-minute or plain rate limit gates, so a real
+# per-minute back-off is not re-sent into the limiter, and only for at most
+# 120 s: from when the stamp was written AND before its own deadline. Every
+# other stamp (a day- or month-long limit, a feature or object-count limit)
+# gates nothing. A gated self-hosted call is denied, so a stamp written by
+# hand can only deny, for two minutes at most. (Same rule and shape as the
+# Claude Code plugin's.)
 axonflow_limit_stamp_gates() {
-  local f="${_AXONFLOW_THROTTLE_FILE:-${XDG_CACHE_HOME:-$HOME/.cache}/axonflow/throttle-until}" type mtime now
+  local f="${_AXONFLOW_THROTTLE_FILE:-${XDG_CACHE_HOME:-$HOME/.cache}/axonflow/throttle-until}" type mtime now window deadline
+  [ "${AXONFLOW_MODE:-}" = "community-saas" ] && return 1
   type=$(awk 'NR==1 {print $2}' "$f" 2>/dev/null)
   case "$type" in
-    per_minute|rate_limited) return 0 ;;
-    active_policies|hitl_approvals_window|feature_pro_only|decision_list_size) return 1 ;;
+    per_minute|rate_limited) window=120 ;;
+    *) return 1 ;;
   esac
   mtime=$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null)
   now=$(date -u +%s)
-  [[ "$mtime" =~ ^[0-9]+$ ]] || return 0
-  [ $((now - mtime)) -le 300 ]
+  [[ "$mtime" =~ ^[0-9]+$ ]] || return 1
+  [ "$mtime" -le "$now" ] || return 1
+  [ $((now - mtime)) -le "$window" ] || return 1
+  deadline=$(awk 'NR==1 {print $1}' "$f" 2>/dev/null)
+  [[ "$deadline" =~ ^[0-9]{1,12}$ ]] && [ "$deadline" -le $((now + window)) ]
 }
 
 # axonflow_system_message <text>: one Cursor hook JSON document that allows
 # the call and shows <text> to both the user and the agent.
+# While a governance-off call is pending (the pre hook will turn its allow
+# into a deny at exit), no allow document is printed.
 axonflow_system_message() {
+  [ -n "${_AXONFLOW_OFF_PENDING:-}" ] && return 0
   jq -cn --arg m "$1" '{permission: "allow", user_message: $m, agent_message: $m}'
 }

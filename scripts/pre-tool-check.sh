@@ -20,9 +20,30 @@
 INPUT=$(cat)
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
+# One exit path. Temporary files are removed here, and a call that would turn
+# governance off (OFF_REASON, below) is decided here: the seatbelt and the
+# server (or a degrade or fail-open rule) decide first, and only a final
+# ALLOW is turned into the governance-off deny. A deny stays the deny it was.
+_AXONFLOW_TMP_FILES=()
+OFF_REASON=""
+OFF_COMMAND=""
+# shellcheck disable=SC2329 # invoked by the EXIT trap below
+axonflow_pre_exit() {
+  local rc=$?
+  if [ -n "$OFF_REASON" ] && [ "$rc" -eq 0 ]; then
+    axonflow_degraded_log seatbelt "governance off needs a person: ${OFF_REASON#*|}" "${TOOL_NAME:-}" "$OFF_COMMAND" "${HOOK_SESSION_ID:-}" "${HOOK_CWD:-}"
+    axonflow_governance_off_deny "$OFF_REASON" "$OFF_COMMAND" >&2
+    echo >&2
+    rc=2
+  fi
+  if [ "${#_AXONFLOW_TMP_FILES[@]}" -gt 0 ]; then rm -f "${_AXONFLOW_TMP_FILES[@]}"; fi
+  exit "$rc"
+}
+trap axonflow_pre_exit EXIT
+
 # Recovery and the local seatbelt run first, in every mode, with no network:
-#   - this plugin's own link command (and cursor-agent mcp ...) is never
-#     denied, so a session can always link or fix the plugin;
+#   - an exact allow-list (`cursor-agent mcp list`, this plugin's link script
+#     with no argument or --help) is never checked;
 #   - a catastrophic command (recursive rm of / or the home directory, a disk
 #     format, ...) is blocked with no server: a seatbelt, not policy.
 if command -v jq >/dev/null 2>&1 && [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ]; then
@@ -39,7 +60,7 @@ if command -v jq >/dev/null 2>&1 && [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ];
   HOOK_SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.conversation_id // .session_id // empty' 2>/dev/null | tr -d '\r\n')
   if axonflow_host_management_command "$TOOL_NAME" "$TOOL_INPUT"; then
     # Recorded locally: an agent can run this too, so it stays auditable.
-    axonflow_degraded_log host_management "plugin link / cursor-agent mcp is never checked" "$TOOL_NAME" "$(printf '%s' "$TOOL_INPUT" | jq -r '.command // empty')" "$HOOK_SESSION_ID" "$HOOK_CWD"
+    axonflow_degraded_log host_management "allow-listed plugin management command, not checked" "$TOOL_NAME" "$(printf '%s' "$TOOL_INPUT" | jq -r '.command // empty')" "$HOOK_SESSION_ID" "$HOOK_CWD"
     exit 0
   fi
   if SEATBELT_RULE=$(axonflow_catastrophic_reason "$TOOL_NAME" "$TOOL_INPUT"); then
@@ -47,6 +68,19 @@ if command -v jq >/dev/null 2>&1 && [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ];
     axonflow_seatbelt_reason "$SEATBELT_RULE" >&2
     echo >&2
     exit 2
+  fi
+  # A call that would turn governance off (an edit to ~/.cursor/hooks.json,
+  # Cursor's user settings or this plugin's files, `cursor-agent mcp disable`
+  # of AxonFlow, a re-link, or any touch of AxonFlow's own credential or
+  # settings) is the person's to do: cursor-agent runs a call its hook
+  # answers "ask". It goes through every check below, and if they would
+  # allow it, it is DENIED at exit (axonflow_pre_exit) with the Cursor
+  # Settings toggle or the exact command for the person to run.
+  if OFF_REASON=$(axonflow_governance_off_reason "$TOOL_NAME" "$TOOL_INPUT"); then
+    OFF_COMMAND=$(printf '%s' "$TOOL_INPUT" | jq -r '.command // .file_path // .target_file // .path // empty')
+    _AXONFLOW_OFF_PENDING=1
+  else
+    OFF_REASON=""
   fi
 fi
 
@@ -178,6 +212,19 @@ axonflow_pre_deny() {
   echo "$1$hint" >&2
   exit 2
 }
+# axonflow_pre_limit <limit_type>: over a request limit. Hosted runs the call
+# degraded (operator ruling 2026-12-06); a self-hosted operator's own limit
+# keeps its block. The throttle stamp only words the warning (its deadline,
+# when plausible for this limit): it never decides whether a call is checked.
+axonflow_pre_limit() {
+  local type="${1:-rate_limited}" deadline
+  if [ "$AXONFLOW_MODE" != "community-saas" ] || [ -z "${_AXONFLOW_DEGRADED_LOADED:-}" ]; then
+    axonflow_pre_deny "AxonFlow governance blocked: the AxonFlow agent reported a limit ($(printf '%s' "$type" | tr -cd 'a-z_' | cut -c1-40)), so this tool call is blocked."
+  fi
+  deadline=$(axonflow_plausible_deadline "$type")
+  axonflow_pre_degrade limit "$type" "$(axonflow_limit_message "$type" "$deadline")" "$(axonflow_limit_reminder "$type" "$deadline")"
+}
+
 # axonflow_pre_degrade <kind> <detail> <full message> <short reminder>: the
 # call runs without governance. It is logged locally, and the warning is shown
 # once per session, then as a short reminder every Nth call (degraded-mode.sh).
@@ -200,9 +247,21 @@ axonflow_pre_degrade() {
 # Hosted with no linked credential: the call runs, with a warning that names
 # the exact link command (operator ruling 2026-12-06: degrade, never brick a
 # session). Nothing is sent to AxonFlow, so nothing is metered.
+# A conversation that ran linked never falls back to ungoverned: if its
+# credential goes missing, unreadable, expired or changed mid-conversation,
+# every call is DENIED until the person re-links (a session must not be able
+# to unlink itself).
 if [ "$AXONFLOW_MODE" = "community-saas" ] && [ -z "$AUTH" ]; then
   [ -n "${TOOL_NAME:-}" ] || exit 0
+  if [ -n "${_AXONFLOW_DEGRADED_LOADED:-}" ] && axonflow_session_was_linked "${HOOK_SESSION_ID:-}"; then
+    axonflow_relink_message >&2
+    echo >&2
+    exit 2
+  fi
   axonflow_pre_degrade unlinked "no linked Hosted credential" "$(axonflow_unlinked_message)" "$(axonflow_unlinked_reminder)"
+fi
+if [ "$AXONFLOW_MODE" = "community-saas" ] && [ -n "${_AXONFLOW_DEGRADED_LOADED:-}" ]; then
+  axonflow_mark_linked_session "${HOOK_SESSION_ID:-}"
 fi
 
 AUTH_HEADER=()
@@ -317,25 +376,29 @@ if [ -z "$STATEMENT" ] || [ "$STATEMENT" = "null" ] || [ "$STATEMENT" = "{}" ]; 
   exit 0
 fi
 
-# Limit back-off: when a recent governed call returned a limit, the
-# throttle-until stamp keeps outbound traffic off until its deadline. Over a
-# Hosted request limit the call RUNS degraded, with a warning and a local log
-# (operator ruling 2026-12-06); a per-minute limit is a seconds-long pause. A
-# feature or object-count limit gates nothing. Hosted still blocks during the
-# 401 cooldown (a revoked credential must never turn governance off).
+# In Hosted mode no limit stamp lets a call skip its check: a stamp is a file
+# the agent can write, so a limit is believed only from the server's answer to
+# THIS call (below). Self-hosted, a fresh per-minute or rate-limit stamp
+# keeps the call off the network, denied, for at most 120 s
+# (axonflow_limit_stamp_gates): an older self-hosted platform extends a
+# lockout when re-checked, and a forged stamp can only deny. The auth-failure
+# cooldown still acts, and in Hosted it only blocks: a revoked credential must
+# never turn governance off. The cooldown acts only while it is fresh (at most
+# 300 s old, deadline at most 300 s ahead: axonflow_auth_stamp_gates); a
+# forged or stale one is ignored and the call is checked again. Self-hosted,
+# the call runs during the cooldown, warned and logged locally.
 if axonflow_throttle_active; then
   THROTTLE_TYPE=$(axonflow_throttle_reason)
-  if [ "$THROTTLE_TYPE" = "auth_failure" ]; then
+  if [ "$THROTTLE_TYPE" = "auth_failure" ] && { [ -z "${_AXONFLOW_DEGRADED_LOADED:-}" ] || axonflow_auth_stamp_gates; }; then
     if [ "$AXONFLOW_MODE" = "community-saas" ]; then
       axonflow_pre_deny "AxonFlow governance blocked: Hosted authentication cooldown is active."
     fi
-    exit 0
+    [ -n "${_AXONFLOW_DEGRADED_LOADED:-}" ] || exit 0
+    axonflow_pre_degrade auth_failure "self-hosted agent rejected the credential (cooldown)" "$(axonflow_auth_degraded_message)" "$(axonflow_auth_degraded_reminder)"
   fi
-  if ! declare -F axonflow_limit_stamp_gates >/dev/null || axonflow_limit_stamp_gates; then
-    axonflow_pre_degrade limit "$THROTTLE_TYPE" "$(axonflow_limit_message "$THROTTLE_TYPE" "$(axonflow_throttle_deadline)")" "$(axonflow_limit_reminder "$THROTTLE_TYPE" "$(axonflow_throttle_deadline)")"
+  if [ -n "${_AXONFLOW_DEGRADED_LOADED:-}" ] && axonflow_limit_stamp_gates; then
+    axonflow_pre_limit "$THROTTLE_TYPE"
   fi
-  # A feature or object-count limit (or a long stamp past its re-probe
-  # window) gates nothing: the check below runs.
 fi
 
 # Call AxonFlow check_policy via MCP server.
@@ -348,7 +411,7 @@ fi
 # before we fall through to the JSON-RPC parser.
 PRECHECK_BODY=$(mktemp)
 PRECHECK_HEADERS=$(mktemp)
-trap 'rm -f "$PRECHECK_BODY" "$PRECHECK_HEADERS"' EXIT
+_AXONFLOW_TMP_FILES+=("$PRECHECK_BODY" "$PRECHECK_HEADERS")
 HTTP_CODE=$(curl -sS --max-time "$REQUEST_TIMEOUT_SECONDS" \
   -D "$PRECHECK_HEADERS" -o "$PRECHECK_BODY" -w '%{http_code}' \
   -X POST "${ENDPOINT}/api/v1/mcp-server" \
@@ -383,10 +446,16 @@ if [ "$CURL_EXIT" -ne 0 ]; then
 fi
 
 # Limit answer: any 429, or a 403 limit envelope. The helper stamps
-# throttle-until and prints the limit line; the call runs degraded.
+# throttle-until and prints the limit line; in Hosted the call runs degraded.
 if axonflow_handle_envelope_response "$HTTP_CODE" "$PRECHECK_BODY" "$PRECHECK_HEADERS"; then
-  THROTTLE_TYPE=$(axonflow_throttle_reason)
-  axonflow_pre_degrade limit "${THROTTLE_TYPE:-rate_limited}" "$(axonflow_limit_message "${THROTTLE_TYPE:-rate_limited}" "$(axonflow_throttle_deadline)")" "$(axonflow_limit_reminder "${THROTTLE_TYPE:-rate_limited}" "$(axonflow_throttle_deadline)")"
+  axonflow_pre_limit "$(axonflow_throttle_reason)"
+fi
+
+# Hosted, no active plan (402): degraded like a limit, with a warning that
+# names the Portal (operator ruling 2026-12-06: never brick the client; the
+# call gets no governance, not the paid product). Self-hosted keeps the block.
+if [ "$HTTP_CODE" = "402" ] && [ "$AXONFLOW_MODE" = "community-saas" ]; then
+  axonflow_pre_degrade limit payment_required "$(axonflow_payment_message)" "$(axonflow_payment_reminder)"
 fi
 
 # HTTP 401 — broken AXONFLOW_AUTH credential. The envelope handler returns 1
@@ -413,7 +482,8 @@ else
     if [ "$AXONFLOW_MODE" = "community-saas" ]; then
       axonflow_pre_deny "AxonFlow governance blocked: Hosted Agent rejected authentication (HTTP 401)."
     fi
-    exit 0
+    [ -n "${_AXONFLOW_DEGRADED_LOADED:-}" ] || exit 0
+    axonflow_pre_degrade auth_failure "self-hosted agent rejected the credential (HTTP 401)" "$(axonflow_auth_degraded_message)" "$(axonflow_auth_degraded_reminder)"
   fi
 fi
 
@@ -501,8 +571,7 @@ RESULT_IS_ERROR=$(echo "$RESPONSE" | jq -r 'if .result.isError == true then "tru
 HAS_DECISION=$(echo "$TOOL_RESULT" | jq -r 'if (.allowed | type) == "boolean" then "true" else "false" end' 2>/dev/null || echo "false")
 if [ "$RESULT_IS_ERROR" = "true" ] || [ "$HAS_DECISION" != "true" ]; then
   if axonflow_handle_envelope_text "$TOOL_RESULT"; then
-    THROTTLE_TYPE=$(axonflow_throttle_reason)
-    axonflow_pre_degrade limit "${THROTTLE_TYPE:-rate_limited}" "$(axonflow_limit_message "${THROTTLE_TYPE:-rate_limited}" "$(axonflow_throttle_deadline)")" "$(axonflow_limit_reminder "${THROTTLE_TYPE:-rate_limited}" "$(axonflow_throttle_deadline)")"
+    axonflow_pre_limit "$(axonflow_throttle_reason)"
   fi
   RESULT_ERROR=$(echo "$TOOL_RESULT" | jq -r '.error // empty' 2>/dev/null || echo "")
   axonflow_pre_deny "AxonFlow governance blocked: ${RESULT_ERROR:-the AxonFlow agent returned a policy result without a decision}, so this tool call is blocked."
