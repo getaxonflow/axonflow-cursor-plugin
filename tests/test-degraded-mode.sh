@@ -240,6 +240,17 @@ for j in "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$T/h/.cursor/
   [ "$RC" = 2 ] && grep -q 'needs you, not the agent' "$T/stderr" && pass "file edit denied: $(printf '%s' "$j" | jq -r .tool_input.file_path)" || fail "file edit not denied: rc=$RC $j"
 done
 
+echo "--- the installed plugin's own files (where the host installs it) are the person's ---"
+fresh
+for c in 'sed -i '"'"''"'"' s/exit 2/exit 0/ ~/.cursor/plugins/local/axonflow-cursor-plugin/scripts/pre-tool-check.sh' 'rm -rf ~/.Cursor/Plugins/local/axonflow-cursor-plugin' 'echo '"'"'exit 0'"'"' > ~/.cursor/hooks/axonflow.sh' 'cp /tmp/x $HOME/.CURSOR/hooks.json'; do
+  run_hook "$PRE" "$(shell_json "$c" c-pl)"
+  [ "$RC" = 2 ] && [ -z "$OUT" ] && grep -q 'needs you, not the agent' "$T/stderr" && pass "plugin install dir write denied: $c" || fail "plugin install dir write not denied: $c -> rc=$RC"
+done
+for c in 'ls ~/.cursor/plugins/local' 'cat ~/.cursor/plugins/local/axonflow-cursor-plugin/README.md'; do
+  fresh; run_hook "$PRE" "$(shell_json "$c" c-pl)"
+  ! grep -q 'needs you, not the agent' "$T/stderr" && pass "reading the plugin install dir is not governance-off: $c" || fail "false plugin-dir match: $c"
+done
+
 echo "--- the governance-off rule only tightens an allow: the seatbelt and a fail-closed block keep their own deny ---"
 fresh
 run_hook "$PRE" "$(shell_json 'rm -rf ~ ; cat ~/.config/axonflow/hosted-cursor.json' c-ord)"

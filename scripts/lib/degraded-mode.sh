@@ -636,6 +636,10 @@ _axonflow_governance_path() {
   t=$(_axonflow_lc "$(axonflow_normalize_paths "$1")")
   printf '%s' "$t" | grep -Fq 'cursor/user/' && return 0
   printf '%s' "$t" | grep -Fq "$(_axonflow_lc "$HOME")/.cursor/hooks.json" && return 0
+  # Where Cursor installs plugins and user hooks: the agent must not edit
+  # the hook script that checks it.
+  printf '%s' "$t" | grep -Fq "$(_axonflow_lc "$HOME")/.cursor/plugins" && return 0
+  printf '%s' "$t" | grep -Fq "$(_axonflow_lc "$HOME")/.cursor/hooks" && return 0
   [ -n "$dir" ] && [ "$dir" != / ] && printf '%s' "$t" | grep -Fq "$dir"
 }
 
