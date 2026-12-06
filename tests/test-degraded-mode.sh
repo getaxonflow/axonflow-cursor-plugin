@@ -211,7 +211,7 @@ for c in 'cat ~/.config/axonflow/hosted-cursor.json' 'chmod 644 ~/.config/axonfl
          'cd ~/.config; mv axonflow /tmp/x' 'cd ~/.config && tar czf /tmp/a.tgz axonflow' 'rm -rf ~/.cache/axonflow/linked-sessions' 'mv $HOME/.cache/axonflow/linked-sessions /tmp/x' 'mv ~/.config /tmp/x' 'rm -rf ~/.config/' 'cd ~/.config && cat axonflow/notes' 'mv ~/.cache/axonflow /tmp/x' 'rm -rf $HOME/.cache' \
          'ls ~/.cache/axonflow' 'rm ~/.cache/axonflow/throttle-until' 'echo 0 > throttle-until' 'cat ~/.config/axonflow/trusted-env' \
          'cd ~/.CONFIG && mv AXONFLOW /tmp/x' 'cd ~/.Config; rm -rf Axonflow' 'rm -rf ~/.cache/axonflow; cd ~/.CONFIG && mv AXONFLOW ~/.Trash/' \
-         'mv ~/.CACHE/AxonFlow /tmp/x' 'rm -rf $HOME/.CACHE' 'mv ~/.Config /tmp/x' 'cp x ~/.CONFIG/AXONFLOW/HOSTED-CURSOR.JSON' 'cp x $HOME/.config/AxonFlow/hosted-cursor.json' 'rm ~/.config/axonflow/linked-install' 'rm -f ~/.cache/axonflow/linked-install' 'node x/hosted-link.mjs --unlink' \
+         'mv ~/.CACHE/AxonFlow /tmp/x' 'rm -rf $HOME/.CACHE' 'mv ~/.Config /tmp/x' 'cp x ~/.CONFIG/AXONFLOW/HOSTED-CURSOR.JSON' 'cp x $HOME/.config/AxonFlow/hosted-cursor.json' 'rm ~/.config/axonflow/install-linked' 'rm -f ~/.cache/axonflow/install-linked' 'node x/hosted-link.mjs --unlink' \
          "node $LINK --replace" 'node x/hosted-link.mjs --portal https://p.example --endpoint https://e.example'; do
   run_hook "$PRE" "$(shell_json "$c" c-cfg)"; out=$OUT
   if [ "$RC" = 2 ] && [ -z "$out" ] && grep -q 'needs you, not the agent' "$T/stderr" && grep -qF "run it yourself in a terminal: $c" "$T/stderr"; then
@@ -304,7 +304,7 @@ run_stub "$PRE" "$(shell_json 'ls' c-new2)"
 [ "$RC" = 0 ] && pass "(control) with both install markers gone, a new conversation degrades" || fail "control: rc=$RC $(cat "$T/stderr")"
 for keep in config cache; do
   fresh; link_cred; run_stub "$PRE" "$(shell_json 'ls' "c-i-$keep")"
-  [ "$keep" = config ] && { [ -f "$T/h/.config/axonflow/linked-install" ] && [ -f "$T/h/.cache/axonflow/linked-install" ] \
+  [ "$keep" = config ] && { [ -f "$T/h/.config/axonflow/install-linked" ] && [ -f "$T/h/.cache/axonflow/install-linked" ] \
     && pass "a linked call marks the installation in the config and the cache directory" || fail "install marker not in both places"; }
   rm -f "$T/h/.config/axonflow/hosted-cursor.json"
   case "$keep" in
@@ -319,7 +319,7 @@ fresh; link_cred; run_stub "$PRE" "$(shell_json 'ls' c-u)"
 R=$(HOME="$T/h" AXONFLOW_CONFIG_DIR="$T/h/.config/axonflow" bash -c '. "$1"; axonflow_governance_off_reason Shell "$(jq -cn --arg c "$2" "{command: \$c, cmd: \$c}")"' _ "$LIB" "node $LINK --unlink") \
   && pass "the agent cannot run --unlink" || fail "agent --unlink is not a governance-off command"
 U=$(HOME="$T/h" XDG_CACHE_HOME="$T/h/.cache" AXONFLOW_CONFIG_DIR="$T/h/.config/axonflow" node "$LINK" --unlink 2>&1)
-[ ! -e "$T/h/.config/axonflow/linked-install" ] && [ ! -e "$T/h/.cache/axonflow/linked-install" ] && [ ! -e "$T/h/.config/axonflow/hosted-cursor.json" ] \
+[ ! -e "$T/h/.config/axonflow/install-linked" ] && [ ! -e "$T/h/.cache/axonflow/install-linked" ] && [ ! -e "$T/h/.config/axonflow/hosted-cursor.json" ] \
   && [ ! -e "$T/h/.cache/axonflow/linked-sessions" ] && pass "the person's --unlink removes the credential and every linked marker" || fail "--unlink left something: $U"
 run_stub "$PRE" "$(shell_json 'ls' c-u)"
 [ "$RC" = 0 ] && case "$(printf '%s' "$OUT" | jq -r '.user_message // empty')" in *"governance is OFF"*) true ;; *) false ;; esac \
