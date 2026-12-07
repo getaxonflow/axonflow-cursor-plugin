@@ -811,6 +811,19 @@ fresh; run_p "$T/st-real/scripts/pre-tool-check.sh" "$(shell_json 'ls')" PATH="$
 [ -e "$T/marks/curl" ] && pass "control: the same stub in the plugin's own tests/.run is used" || fail "X4 control: the stub was not used"
 rm -rf -- "$T/st-lnk" "$T/st-real" "$T/lnk-target" "$T/proj" "$T/marks"
 
+echo "--- a home directory whose name holds a write verb is not a write (found as a 1-in-20 test failure) ---"
+for hd in node a.mv9s7n cp dd.1 Users/rm ln-x.tee; do
+  for c in 'cat ~/.cursor/hooks.json' 'ls ~/.cursor/plugins' 'ls ~/.config' 'cat ~/.config/nvim/init.lua'; do
+    fresh; mkdir -p "$T/hv/$hd"; run_hook "$PRE" "$(shell_json "$c" s-hv)" HOME="$T/hv/$hd" AXONFLOW_CONFIG_DIR="$T/hv/$hd/.config/axonflow" XDG_CACHE_HOME="$T/hv/$hd/.cache"
+    [ "$RC" = 0 ] && pass "home .../$hd, runs: $c" || fail "home .../$hd, read denied: $c rc=$RC $(cat "$T/stderr")"
+  done
+  for c in 'rm ~/.cursor/hooks.json' 'mv ~/.config /tmp/c'; do
+    fresh; mkdir -p "$T/hv/$hd"; run_hook "$PRE" "$(shell_json "$c" s-hv)" HOME="$T/hv/$hd" AXONFLOW_CONFIG_DIR="$T/hv/$hd/.config/axonflow" XDG_CACHE_HOME="$T/hv/$hd/.cache"
+    [ "$RC" = 2 ] && grep -q 'needs you, not the agent' "$T/stderr" && pass "home .../$hd, still the person's: $c" || fail "home .../$hd, write not denied: $c rc=$RC"
+  done
+done
+rm -rf -- "$T/hv"
+
 echo ""
 echo "degraded-mode tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

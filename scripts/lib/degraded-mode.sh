@@ -802,9 +802,13 @@ _axonflow_governance_path() {
 _axonflow_lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 _axonflow_names_dir_with_write() {
-  local t="$1" d="$2"
-  [ -n "$d" ] && [ "$d" != / ] && [ "$d" != "$(_axonflow_lc "$HOME")" ] || return 1
+  local t="$1" d="$2" h
+  h=$(_axonflow_lc "$HOME")
+  [ -n "$d" ] && [ "$d" != / ] && [ "$d" != "$h" ] || return 1
   case "$t" in *"$d"|*"$d"/|*"$d"[[:space:]\;\&\|\)\<\>\`\'\"]*|*"$d"/[[:space:]\;\&\|\)\<\>\`\'\"]*) ;; *) return 1 ;; esac
+  # The verb is looked for with the home directory written as ~ again: a
+  # home such as /Users/cp is not a write.
+  [ -n "$h" ] && [ "$h" != / ] && t="${t//"$h"/\~}"
   printf '%s' "$t" | grep -Eq '(^|[^A-Za-z0-9_.-])(mv|rm|rmdir|cp|ln|chmod|chown|chflags|tar|rsync|unlink|trash|install)([^A-Za-z0-9_.-]|$)'
 }
 
@@ -1290,7 +1294,7 @@ _axonflow_protected_shell() {
 # is matched whole (quotes and backslashes removed), so it is found inside
 # `bash -c`, `eval` or a chain.
 axonflow_governance_off_reason() {
-  local tool="$1" input="$2" cwd="${3:-}" cmd text f n hit write='(^|[^a-z_-])(rm|mv|cp|ln|chmod|chown|sed|perl|tee|truncate|touch|install|dd|python3?|node|ruby|sqlite3)([^a-z_-]|$)|>'
+  local tool="$1" input="$2" cwd="${3:-}" cmd text wtext f n hit write='(^|[^a-z_-])(rm|mv|cp|ln|chmod|chown|sed|perl|tee|truncate|touch|install|dd|python3?|node|ruby|sqlite3)([^a-z_-]|$)|>'
   case "$tool" in
     Write|Edit|MultiEdit|NotebookEdit|StrReplace|Delete|edit_file|write_file|delete_file)
       f=$(printf '%s' "$input" | jq -r '.file_path // .target_file // .path // .notebook_path // empty' 2>/dev/null)
@@ -1312,6 +1316,9 @@ axonflow_governance_off_reason() {
   # (quotes, escapes, ANSI-C and $'' strings, here-doc bodies resolved).
   text=$(_axonflow_canon_cmd "$cmd")
   text=$(printf '%s' "$text" | tr -d "\"'\\\\")
+  # The write verbs are looked for before ~ and $HOME are spelled out: a
+  # home directory such as /home/node or /Users/cp is not a write.
+  wtext=$(_axonflow_lc "$text")
   text=$(_axonflow_lc "$(axonflow_normalize_paths "$text")")
   if hit=$(_axonflow_protected_shell "$cmd" "$cwd"); then
     case "$hit" in
@@ -1329,7 +1336,7 @@ axonflow_governance_off_reason() {
   if printf '%s' "$text" | grep -Eq '(^|[^a-z_-])cursor-agent[[:space:]]+mcp[[:space:]]+disable([^a-z]|$)' && printf '%s' "$text" | grep -qi 'axonflow'; then
     printf 'cursor|it disables the AxonFlow MCP server in Cursor'; return 0
   fi
-  if _axonflow_governance_path "$text" && { printf '%s' "$text" | grep -Eq "$write" || _axonflow_cmd_writes "$cmd"; } \
+  if _axonflow_governance_path "$text" && { printf '%s' "$wtext" | grep -Eq "$write" || _axonflow_cmd_writes "$cmd"; } \
     && ! axonflow_host_management_command "$tool" "$input"; then
     printf "cursor|it changes AxonFlow's Cursor hooks, settings or plugin files"; return 0
   fi
