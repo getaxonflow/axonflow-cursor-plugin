@@ -19,11 +19,14 @@ if ! printf '%s\n' '{"tool_name":"Shell","tool_input":{"command":"echo hi"}}' | 
   exit 1
 fi
 jq -e '.permission == "allow" and (.user_message | contains("https://portal.try.getaxonflow.com/hosted/start") and contains("hosted-link.mjs"))' "$TEST_HOME/cold.out" >/dev/null
-if env PATH=/nonexistent HOME="$TEST_HOME" /bin/bash "$PLUGIN_DIR/scripts/pre-tool-check.sh" </dev/null >"$TEST_HOME/no-deps.out" 2>"$TEST_HOME/no-deps.err"; then
-  echo 'FAIL: Hosted hook allowed a call without jq and curl' >&2
+mkdir -p "$PLUGIN_DIR/tests/.run"
+NODEPS=$(mktemp -d "$PLUGIN_DIR/tests/.run/nodeps.XXXXXX")
+: > "$NODEPS/.path-only"   # the hooks then see only this empty directory (scripts/lib/hook-env.sh)
+rc=0; env PATH="$NODEPS" HOME="$TEST_HOME" /bin/bash "$PLUGIN_DIR/scripts/pre-tool-check.sh" </dev/null >"$TEST_HOME/no-deps.out" 2>"$TEST_HOME/no-deps.err" || rc=$?
+rm -rf -- "$NODEPS"
+if [ "$rc" != 2 ]; then
+  echo "FAIL: Hosted hook allowed a call without jq and curl (rc=$rc)" >&2
   exit 1
-else
-  test "$?" = 2
 fi
 rg -q 'Governance blocked: install jq and curl' "$TEST_HOME/no-deps.err"
 
