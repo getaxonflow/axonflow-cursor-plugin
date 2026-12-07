@@ -1090,7 +1090,8 @@ _axonflow_env_benign() {
   return 1
 }
 _axonflow_env_secret() {
-  case "$1" in AXONFLOW_AUTH|AXONFLOW_USER_TOKEN|AXONFLOW_MCP_AUTHORIZATION|AXONFLOW_LICENSE_TOKEN|AXONFLOW_RECOVER_TOKEN) return 0 ;; esac
+  # A proxy URL can carry a password, so it is pinned by its hash too.
+  case "$1" in AXONFLOW_AUTH|AXONFLOW_USER_TOKEN|AXONFLOW_MCP_AUTHORIZATION|AXONFLOW_LICENSE_TOKEN|AXONFLOW_RECOVER_TOKEN|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy) return 0 ;; esac
   return 1
 }
 
@@ -1157,7 +1158,7 @@ axonflow_injected_env() {
     _axonflow_env_approved "$name" "${!name}" && continue
     printf '%s|%s|%s' "$src" "$name" "$(_axonflow_env_pin_line "$name" "${!name}")"
     return 0
-  done <<<"$(compgen -e | grep -E '^(AXONFLOW_[A-Z0-9_]+|HOME|XDG_CONFIG_HOME|XDG_CACHE_HOME|TMPDIR)$')"
+  done <<<"$(compgen -e | grep -E '^(AXONFLOW_[A-Z0-9_]+|HOME|XDG_CONFIG_HOME|XDG_CACHE_HOME|TMPDIR|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|http_proxy|https_proxy|all_proxy|no_proxy|CURL_HOME|SSL_CERT_FILE|SSL_CERT_DIR|CURL_CA_BUNDLE)$')"
   return 1
 }
 
