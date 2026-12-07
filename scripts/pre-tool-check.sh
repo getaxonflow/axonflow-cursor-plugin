@@ -78,6 +78,14 @@ trap axonflow_pre_exit EXIT
 . "${SCRIPT_DIR}/lib/degraded-mode.sh"
 # shellcheck disable=SC2086 # a list of names
 axonflow_require $AXONFLOW_DEGRADED_FUNCTIONS || _axf_load_fail "scripts/lib/degraded-mode.sh"
+# Hook input jq cannot parse (a raw line break inside a string, say) is read
+# by nothing below for sure: blocked, never run unchecked. Empty input carries
+# no call, and keeps its old path.
+case "$INPUT" in *[![:space:]]*) _AXF_HAS_INPUT=1 ;; *) _AXF_HAS_INPUT="" ;; esac
+if [ -n "$_AXF_HAS_INPUT" ] && command -v jq >/dev/null 2>&1 && ! printf '%s' "$INPUT" | jq -e 'type == "object"' >/dev/null 2>&1; then
+  echo "AxonFlow governance blocked: the hook input could not be read as JSON, so this call cannot be checked." >&2
+  exit 2
+fi
 if command -v jq >/dev/null 2>&1; then
   TOOL_NAME=$(printf '%s' "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
   TOOL_INPUT=$(printf '%s' "$INPUT" | jq -c '.tool_input // {}' 2>/dev/null)
@@ -93,7 +101,14 @@ if command -v jq >/dev/null 2>&1; then
     axonflow_degraded_log host_management "allow-listed plugin management command, not checked" "$TOOL_NAME" "$(printf '%s' "$TOOL_INPUT" | jq -r '.command // empty')" "$HOOK_SESSION_ID" "$HOOK_CWD"
     exit 0
   fi
+  # The seatbelt and the governance-off check share one time budget
+  # (AXONFLOW_CHECK_MAX_SECONDS), so the hook answers inside its 15-second
+  # timeout (past it Cursor runs the call anyway). A command they cannot read
+  # in time needs the person: Cursor cannot ask, so it is denied at exit.
+  _AXF_CHECK_T0=$SECONDS
   SEATBELT_RULE=$(axonflow_catastrophic_reason "$TOOL_NAME" "$TOOL_INPUT") || SEATBELT_RULE=""
+  SEATBELT_SLOW=""
+  if [ "$SEATBELT_RULE" = "$AXONFLOW_SLOW_RULE" ]; then SEATBELT_RULE=""; SEATBELT_SLOW=1; fi
   if axonflow_seatbelt_off; then
     # Switched off by the person (~/.config/axonflow/seatbelt-off): every
     # call is logged while the file exists, and what would have been denied
@@ -122,7 +137,11 @@ if command -v jq >/dev/null 2>&1; then
   # answers "ask". It goes through every check below, and if they would
   # allow it, it is DENIED at exit (axonflow_pre_exit) with the Cursor
   # Settings toggle or the exact command for the person to run.
-  if OFF_REASON=$(axonflow_governance_off_reason "$TOOL_NAME" "$TOOL_INPUT" "$HOOK_CWD"); then
+  if [ -n "$SEATBELT_SLOW" ] && ! axonflow_seatbelt_off; then
+    OFF_REASON="slow|$AXONFLOW_SLOW_REASON"
+    OFF_COMMAND=$(printf '%s' "$TOOL_INPUT" | jq -r '.command // empty')
+    _AXONFLOW_OFF_PENDING=1
+  elif OFF_REASON=$(axonflow_governance_off_reason "$TOOL_NAME" "$TOOL_INPUT" "$HOOK_CWD"); then
     OFF_COMMAND=$(printf '%s' "$TOOL_INPUT" | jq -r '.command // .file_path // .target_file // .path // empty')
     _AXONFLOW_OFF_PENDING=1
   else
@@ -130,7 +149,9 @@ if command -v jq >/dev/null 2>&1; then
   fi
 else
   # No jq: the seatbelt still reads the command (sed, one-line hook JSON).
-  if ! axonflow_seatbelt_off && NOJQ_RULE=$(axonflow_catastrophic_reason_nojq "$INPUT"); then
+  if ! axonflow_seatbelt_off && _AXF_CHECK_T0=$SECONDS && NOJQ_RULE=$(axonflow_catastrophic_reason_nojq "$INPUT"); then
+    # Without jq a command too complex to check in time is denied too.
+    [ "$NOJQ_RULE" = "$AXONFLOW_SLOW_RULE" ] && NOJQ_RULE="$AXONFLOW_SLOW_REASON"
     axonflow_seatbelt_reason "$NOJQ_RULE" >&2
     echo >&2
     exit 2
@@ -187,11 +208,28 @@ case "${AXONFLOW_ENDPOINT:-}" in
     ;;
 esac
 
-# Preserve the existing self-hosted fail behavior when dependencies are absent.
+# Self-hosted without jq or curl: the hook cannot send the call to the agent.
+# The call runs (the seatbelt above, and with jq the governance-off check,
+# have already answered), with a warning once per conversation and a short
+# reminder every Nth call: never silently.
 if ! command -v jq &>/dev/null; then
+  _AXF_SID=$(printf '%s' "$INPUT" | sed -n -E 's/.*"(conversation_id|session_id)"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_-]*)".*/\2/p' | head -1)
+  case "$(axonflow_degraded_notice_due missing_dependency "$_AXF_SID")" in
+    full) _AXF_MSG=$(axonflow_nodeps_message jq) ;;
+    short) _AXF_MSG=$(axonflow_nodeps_reminder jq) ;;
+    *) _AXF_MSG="" ;;
+  esac
+  _AXF_MSG=$(printf '%s' "$_AXF_MSG" | tr -cd 'A-Za-z0-9 ._/~$*+:(),-')
+  [ -z "$_AXF_MSG" ] || printf '{"permission":"allow","user_message":"%s","agent_message":"%s"}\n' "$_AXF_MSG" "$_AXF_MSG"
   exit 0
 fi
 if ! command -v curl &>/dev/null; then
+  # Inline: axonflow_pre_degrade is defined further down.
+  axonflow_degraded_log missing_dependency "self-hosted: curl is not installed" "${TOOL_NAME:-}" "$(printf '%s' "${TOOL_INPUT:-}" | jq -r '.command // .file_path // empty' 2>/dev/null)" "${HOOK_SESSION_ID:-}" "${HOOK_CWD:-}"
+  case "$(axonflow_degraded_notice_due missing_dependency "${HOOK_SESSION_ID:-}")" in
+    full) axonflow_system_message "$(axonflow_nodeps_message curl)" ;;
+    short) axonflow_system_message "$(axonflow_nodeps_reminder curl)" ;;
+  esac
   exit 0
 fi
 
