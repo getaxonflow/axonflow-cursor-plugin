@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # free-tier-cap-deny: runtime E2E for the Cursor plugin hooks.
 #
+# The hooks run SELF-HOSTED here (AXONFLOW_ENDPOINT points at the local
+# stack), so a limit still BLOCKS: only Hosted degrades over a limit
+# (operator ruling 2026-12-06; tests/test-hooks.sh covers the Hosted side).
+# The throttle stamp never skips a check, so the leg "while the back-off
+# holds" is the server's own answer to each call.
+#
 # Fires the plugin's REAL hook scripts (scripts/pre-tool-check.sh and
 # scripts/post-tool-audit.sh) with Cursor's hook JSON on stdin against a REAL
 # local AxonFlow stack in Community SaaS mode. A freshly registered Free
@@ -20,9 +26,10 @@ ENDPOINT="${AXONFLOW_ENDPOINT:-http://localhost:8080}"
 MAX_CALLS="${AXONFLOW_E2E_CAP_MAX_CALLS:-60}"
 EVIDENCE="${AXONFLOW_E2E_EVIDENCE_DIR:-$(mktemp -d -t free-tier-cap-deny.XXXXXX)}"
 
-# The texts the hooks use over the limit (scripts/upgrade-prompt.sh), and the
-# upgrade prompt's own line, which the block reason never contains.
-LIMIT_REASON="reached its Free-tier limit"
+# The texts the hooks use over the limit (scripts/pre-tool-check.sh and
+# scripts/post-tool-audit.sh), and the upgrade prompt's own line, which the
+# block reason never contains.
+LIMIT_REASON="reported a limit"
 POST_ALERT="could not check this tool output"
 PROMPT_LINE="[AxonFlow] Upgrade to Hosted Starter: "
 
@@ -145,7 +152,7 @@ else
   REASON=$(block_reason "$BLOCK_TAG")
   case "$REASON" in
     *"$LIMIT_REASON"*) pass "$BLOCK_TAG blocked, naming the limit: $(printf '%s\n' "$REASON" | grep -F "$LIMIT_REASON" | head -1)" ;;
-    *) fail "$BLOCK_TAG blocked, but the reason does not name the Free-tier limit: $REASON" ;;
+    *) fail "$BLOCK_TAG blocked, but the reason does not name the limit: $REASON" ;;
   esac
   if grep -qF "$PROMPT_LINE" "$EVIDENCE/$BLOCK_TAG.stderr"; then
     pass "the upgrade prompt printed with the block: $(grep -B1 -F "$PROMPT_LINE" "$EVIDENCE/$BLOCK_TAG.stderr" | head -1)"
@@ -200,7 +207,7 @@ if [ -n "$BLOCK_TAG" ]; then
   fi
   fire "$POST_HOOK" post-held "$CACHE1" "$(post_json "total 0")"
   case "$(post_alert post-held)" in
-    *"$POST_ALERT"*"Free-tier limit"*) pass "the post hook alerts while the back-off holds: $(post_alert post-held)" ;;
+    *"$POST_ALERT"*"$LIMIT_REASON"*) pass "the post hook alerts while the back-off holds: $(post_alert post-held)" ;;
     *) fail "the post hook did not alert while the back-off holds: $(cat "$EVIDENCE/post-held.stdout")" ;;
   esac
 fi

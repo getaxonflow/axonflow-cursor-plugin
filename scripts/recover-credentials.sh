@@ -77,7 +77,7 @@ SCRIPT_DIR="${SCRIPT_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 # Step 2: POST /api/v1/recover. Always 202 — anti-enumeration. The
 # response body is intentionally generic; we don't surface anything from it
 # to the user (would otherwise leak whether the email is on file).
-RECOVER_HTTP=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 10 \
+RECOVER_HTTP=$(curl -q -sS -o /dev/null -w "%{http_code}" --max-time 10 \
   -X POST "$ENDPOINT/api/v1/recover" \
   -H "Content-Type: application/json" \
   -H "X-Axonflow-Client: ${AXONFLOW_CLIENT_HEADER}" \
@@ -127,7 +127,7 @@ fi
 
 # Step 4: POST /api/v1/recover/verify. The server consumes the token here
 # (one-shot) and returns the new credentials.
-VERIFY_RESP=$(curl -sS --max-time 10 \
+VERIFY_RESP=$(curl -q -sS --max-time 10 \
   -X POST "$ENDPOINT/api/v1/recover/verify" \
   -H "Content-Type: application/json" \
   -H "X-Axonflow-Client: ${AXONFLOW_CLIENT_HEADER}" \

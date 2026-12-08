@@ -5,7 +5,9 @@
 1. **Under the Free per-minute limit the hooks govern as usual.** A freshly registered Free tenant's first tool calls are allowed by a real `check_policy` decision.
 2. **Over the limit, the pre hook blocks the tool call and names the limit** (exit code 2, with the reason on stderr). The upgrade prompt still prints on stderr (`[AxonFlow] Upgrade to Hosted Starter: ...`), and the back-off is stamped: `throttle-until` holds a future deadline and the limit's type, not the 401 credential pause.
 3. **The post hook's own check over the limit raises a governance alert** that tells the agent not to use output it could not check, instead of passing the output.
-4. **While the back-off holds, the pre hook keeps blocking and the post hook keeps alerting.**
+4. **While the back-off holds, the pre hook keeps blocking and the post hook keeps alerting.** The stamp itself never skips a check: each of these calls is the server's own answer.
+
+The hooks run self-hosted here (`AXONFLOW_ENDPOINT` points at the local stack), where a limit blocks. In Hosted mode a limit degrades instead: the call runs with a warning and a local log line (`tests/test-hooks.sh`, the Hosted matrix).
 
 The limit is reached by the hooks' own MCP calls. Before the fix this leg ships with, both hooks read the limit's answer as an allow, so tool calls over the limit ran ungoverned with nothing shown.
 

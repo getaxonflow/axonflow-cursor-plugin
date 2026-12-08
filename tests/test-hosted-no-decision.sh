@@ -4,8 +4,13 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 hook_shell=${AXONFLOW_TEST_BASH:-bash}
 tmp=$(mktemp -d -t axonflow-hosted-decision.XXXXXX)
-trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/bin" "$tmp/config" "$tmp/cache"
+# The hooks keep only PATH entries under the plugin's tests/.run/
+# (scripts/lib/hook-env.sh): the curl stub lives there, linked as $tmp/bin.
+mkdir -p "$root/tests/.run"
+stub=$(mktemp -d "$root/tests/.run/hosted.XXXXXX")
+trap 'rm -rf "$tmp" "$stub"' EXIT
+mkdir -p "$tmp/config" "$tmp/cache"
+ln -s "$stub" "$tmp/bin"
 printf '%s\n' '{"tenant_id":"cs_12345678-1234-1234-1234-123456789abc","secret":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","expires_at":"2099-01-01T00:00:00Z","endpoint":"https://try.getaxonflow.com"}' > "$tmp/config/hosted-cursor.json"
 chmod 700 "$tmp/config"
 chmod 600 "$tmp/config/hosted-cursor.json"
@@ -51,9 +56,14 @@ probe() {
   [ "$actual_exit" -eq "$expected_exit" ] || { cat "$tmp/stdout" "$tmp/stderr" >&2; exit 1; }
 }
 
-for scenario in bare401 bare402 server500 empty200 malformed200 parse200 internal200; do
+for scenario in bare401 server500 empty200 malformed200 parse200 internal200; do
   probe "$scenario" 'https://try.getaxonflow.com' 2
 done
+# A Hosted 402 (no active plan) runs degraded with a warning naming the Portal
+# (operator ruling 2026-12-06): the call gets no governance, never a brick.
+probe bare402 'https://try.getaxonflow.com' 0
+grep -q 'no active plan' "$tmp/stdout" && grep -q 'https://portal.try.getaxonflow.com/hosted/start' "$tmp/stdout" \
+  || { echo 'FAIL Hosted 402 did not warn with the Portal' >&2; cat "$tmp/stdout" >&2; exit 1; }
 probe allow200 'https://try.getaxonflow.com' 0
 for scenario in server500 empty200 parse200 internal200; do
   probe "$scenario" 'https://try.getaxonflow.com.evil.test' 0
