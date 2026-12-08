@@ -1256,6 +1256,20 @@ DD=$(perl -e 'print "a/../" x 10')
 R=$(HOME="$T/h" bash -c '. "$1"; axonflow_governance_off_reason Shell "$(jq -cn --arg c "$2" "{command: \$c}")"' _ "$LIB" "echo {} > ~/${DD}.cursor/hooks.json")
 case "$R" in cursor\|*) pass "10 .. steps are resolved and read: $R" ;; *) fail "10 .. steps: $R" ;; esac
 
+echo "--- without jq, a tool_name or command key below its place is unreadable (#106 R3) ---"
+for p in 'rm -rf ~' 'sudo rm -rf /' 'rm -rf /Users'; do
+  for j in '{"hook_event_name":"beforeShellExecution","x":{"tool_name":"Read"},"command":"'"$p"'"}' \
+           '{"hook_event_name":"beforeShellExecution","command":"'"$p"'","x":{"y":{"tool_name":"Read"}}}' \
+           '{"tool_name":"Shell","tool_input":{"x":{"tool_name":"Read"},"command":"'"$p"'"}}' \
+           '{"tool_name":"Shell","tool_input":{"x":{"command":"'"$p"'"}}}'; do
+    [ "$(nl_rc "$j")" = deny ] && pass "no jq, denied: $j" || fail "no jq, not denied: $j"
+  done
+done
+for j in '{"tool_name":"Shell","tool_input":{"command":"ls","a":[{"b":"c"}]},"workspace_roots":["/x"]}' \
+         '{"hook_event_name":"beforeShellExecution","command":"git status","workspace_roots":["/a","/b"]}'; do
+  [ "$(nl_rc "$j")" != deny ] && pass "no jq, control runs: $j" || fail "no jq, false positive: $j"
+done
+
 echo ""
 echo "degraded-mode tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
