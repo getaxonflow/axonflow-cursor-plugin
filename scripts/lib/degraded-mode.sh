@@ -909,6 +909,10 @@ _axonflow_json_command() {
   {
     tot += length($0) + 1
     if (!instr) {
+      # Text between strings is a few brackets, commas and spaces in any JSON
+      # a host sends; a long stretch is unreadable, and is never scanned (a
+      # gsub over it is quadratic in this awk).
+      if (length($0) > 1024) bad()
       # Text between strings: is the string before it a key?
       if (havestr && match($0, /^[ \t\n\r]*:/)) {
         if (sbs) bad()

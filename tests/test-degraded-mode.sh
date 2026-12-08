@@ -1270,6 +1270,16 @@ for j in '{"tool_name":"Shell","tool_input":{"command":"ls","a":[{"b":"c"}]},"wo
   [ "$(nl_rc "$j")" != deny ] && pass "no jq, control runs: $j" || fail "no jq, false positive: $j"
 done
 
+echo "--- bracket- and whitespace-heavy input is blocked fast without jq (#106 R3 round 3) ---"
+cbig '4 MB of nested [] in a Shell call' deny 'q({"tool_name":"Shell","tool_input":{"command":"ls","a":), "[" x 2000000, "]" x 2000000, q(}})'
+cbig '4 MB of nested [] in beforeShellExecution' deny 'q({"command":"ls","a":), "[" x 2000000, "]" x 2000000, q(})'
+cbig '4 MB of nested {"a":...} in a Shell call' deny 'q({"tool_name":"Shell","tool_input":{"command":"ls","x":), q({"a":) x 666000, "}" x 666000, q(}})'
+cbig '4 MB of nested {"a":...} in beforeShellExecution' deny 'q({"command":"ls","x":), q({"a":) x 666000, "}" x 666000, q(})'
+cbig '64K raw line feeds between keys' deny 'q({"tool_name":"Shell",), "\n" x 65536, q("tool_input":{"command":"ls"}})'
+cbig '8 MB of "a":"b" keys' deny 'q({"tool_name":"Shell","tool_input":{), q("a":"b",) x 999000, q("command":"ls"}})'
+cbig 'control: pretty-printed Shell call' run 'qq({\n  "tool_name" : "Shell",\n  "tool_input" : {\n    "command" : "ls -la"\n  },\n  "workspace_roots" : [\n    "/a",\n    "/b"\n  ]\n}\n)'
+cbig 'control: beforeShellExecution with workspace_roots' run 'q({"command":"git status","workspace_roots":["/a","/b"],"conversation_id":"c"})'
+
 echo ""
 echo "degraded-mode tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
