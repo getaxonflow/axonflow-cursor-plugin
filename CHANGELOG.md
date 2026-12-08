@@ -1,5 +1,45 @@
 # Changelog
 
+## [1.12.0] - 2026-12-08
+
+The plugin no longer bricks a Cursor session, and a local safety floor now runs in every mode. When AxonFlow cannot check a call for a reason you can fix (unlinked, over a Hosted limit, no active plan), the call runs with a warning instead of being blocked. A local seatbelt blocks catastrophic shell commands with no server involved, in every mode. Before this release, a self-hosted install with an unreachable agent ran every command, `rm -rf ~` included.
+
+### Changed
+
+- **Unlinked Hosted installs run tool calls instead of blocking them.** The warning gives the exact link command and shows once per conversation, then a short reminder every 20th call (`AXONFLOW_DEGRADED_REMINDER_EVERY`). An installation that has been linked is different: a credential that later goes missing, expires or becomes unreadable blocks every call until you re-link, so an agent cannot switch governance off by moving the credential file.
+- **Over a Hosted limit (any HTTP 429 or limit envelope) or with no active plan (HTTP 402), calls run with a warning** that names the limit and when it resets, or the Hosted Portal. A self-hosted or Enterprise agent keeps its block over its own limits.
+- **A self-hosted agent that rejects the credential (HTTP 401)** runs calls with a warning and logs them, for at most 5 minutes before the agent is asked again.
+- **Self-hosted without `jq` or `curl`** runs calls with a warning that names the missing tool, never silently; the seatbelt still applies.
+- **The post hook no longer tells the agent to discard output over a limit.**
+
+### Added
+
+- **A local seatbelt** (`scripts/lib/degraded-mode.sh`) blocks, in every mode and before any network call:
+  - a recursive `rm`, `chmod` or `chown` of `/`, the home directory, `/Users` or a system directory;
+  - a broad `find -delete` there;
+  - disk and filesystem formats, raw writes to disk devices, and fork bombs.
+
+  It reads the command the way the shell will (wrappers, separators, substitutions, brace lists, `$'...'` escapes, here-documents that something runs). To run such a command yourself, create `~/.config/axonflow/seatbelt-off` in a terminal.
+- **Turning governance off is the person's to do.** Cursor cannot ask from a hook, so these calls are blocked with the way to do it yourself:
+  - an edit to `~/.cursor/hooks.json`, Cursor's user settings or the plugin's own files;
+  - `cursor-agent mcp disable` of AxonFlow;
+  - a write to AxonFlow's config or cache directory;
+  - a re-link;
+  - a write to a project's `.cursor/hooks.json`, whose hooks run commands on later tool calls. Reading it runs as usual.
+- **Both local checks answer inside a budget**, so the hook always answers before Cursor's 15-second timeout. A command over 64 KB (here-document bodies that are data not counted), a word over 16 KB, more than 128 brace lists or 600 path words, or one the checks cannot read in 6 seconds is blocked as the person's, never run unchecked.
+- **Without `jq`, the command is read as JSON.** An escaped or raw line break cannot hide a second command, and any input `jq` could read differently is blocked: a duplicate or nested `tool_name` or `command` key, an escaped key, a raw control character in a string, a bad escape, or a long run of brackets or whitespace between strings. Any call over 8 MB is blocked without `jq`. With `jq`, input that is not exactly one JSON object is blocked.
+- **A project hook cannot redirect governance.** A project `sessionStart` hook that sets `AXONFLOW_*`, `HOME`, the XDG directories, `TMPDIR` or curl's proxy and certificate variables differently from you blocks every call, until you approve the value in `~/.config/axonflow/trusted-env`.
+- **A hardened hook environment:** a fixed `PATH`, `curl -q`, POSIX mode off, and a block if a library did not load whole.
+- **A local log of ungoverned calls**, `~/.config/axonflow/degraded-audit.jsonl` (`0600`, append-only, redacted, rotated at 5 MB).
+
+### Docs
+
+- The README leads with the hosted connector (Add to Claude, Add to Cursor), and documents the degraded behaviour, the seatbelt and the governance-off checks.
+
+### Tests
+
+- `tests/test-degraded-mode.sh` covers the seatbelt, the governance-off checks, the budgets, the no-jq reader, the warnings and the local log.
+
 ## [1.11.0] - 2026-12-01
 
 Plugin Pro is retired on the AxonFlow platform. Hosted Starter, a monthly subscription bought in the AxonFlow portal on Community SaaS, is now the only paid Hosted plan. Servers that have retired Plugin Pro serve a request carrying `X-License-Token` exactly as one without it, so the token grants nothing; this release stops sending it.
