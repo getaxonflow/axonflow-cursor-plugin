@@ -96,6 +96,10 @@ if command -v jq >/dev/null 2>&1; then
     TOOL_INPUT=$(printf '%s' "$INPUT" | jq -c '{command: .command}' 2>/dev/null)
   fi
   HOOK_CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // .workspace_roots[0]? // empty' 2>/dev/null)
+  # The seatbelt reads relative targets (rm -rf ., *) from the call's
+  # directory: only a string top-level cwd, as the no-jq reader takes it
+  # (never a workspace root, which may not be where the call runs).
+  SEATBELT_CWD=$(printf '%s' "$INPUT" | jq -r '.cwd | strings | select(index("\n") == null)' 2>/dev/null)
   HOOK_SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.conversation_id // .session_id // empty' 2>/dev/null | tr -d '\r\n')
   if axonflow_host_management_command "$TOOL_NAME" "$TOOL_INPUT"; then
     # Recorded locally: an agent can run this too, so it stays auditable.
@@ -107,7 +111,7 @@ if command -v jq >/dev/null 2>&1; then
   # timeout (past it Cursor runs the call anyway). A command they cannot read
   # in time needs the person: Cursor cannot ask, so it is denied at exit.
   _AXF_CHECK_T0=$SECONDS
-  SEATBELT_RULE=$(axonflow_catastrophic_reason "$TOOL_NAME" "$TOOL_INPUT") || SEATBELT_RULE=""
+  SEATBELT_RULE=$(axonflow_catastrophic_reason "$TOOL_NAME" "$TOOL_INPUT" "$SEATBELT_CWD") || SEATBELT_RULE=""
   SEATBELT_SLOW=""
   if [ "$SEATBELT_RULE" = "$AXONFLOW_SLOW_RULE" ]; then SEATBELT_RULE=""; SEATBELT_SLOW=1; fi
   if axonflow_seatbelt_off; then

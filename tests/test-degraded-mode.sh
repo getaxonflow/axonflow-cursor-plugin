@@ -1182,9 +1182,9 @@ for s in '{"command":"x' '{"command":5}' '{"command":"a\qb"}' '{"command":"a\u00
   [ "$(jdec "$s")" = "BAD " ] && pass "unreadable JSON: $(printf '%s' "$s" | od -c | head -1 | cut -c9-70)" || fail "decoder read: $s"
 done
 r=$(jdec '{"command":"a\u000db\rc"}')
-[ "${r:69}" = "a
+[ "${r:70}" = "a
 b
-c" ] && pass "\\u000d and \\r decode to a line break" || fail "carriage return decoded as: $(printf '%s' "${r:69}" | od -c | head -1)"
+c" ] && pass "\\u000d and \\r decode to a line break" || fail "carriage return decoded as: $(printf '%s' "${r:70}" | od -c | head -1)"
 for p in 'rm -rf ~' 'sudo rm -rf /' 'rm -rf /Users'; do
   for j in '{"tool_name":"Shell","tool_input":{"command":"ls","command":"'"$p"'"}}' \
            '{"tool_name":"Shell","x":{"command":"ls"},"tool_input":{"command":"'"$p"'"}}' \
@@ -1431,6 +1431,74 @@ TIMED_MAX=4 timed ask "#165: a command ending in 60001 backslashes" "echo x$(rep
 # Over-read, on the safe side: the quote-dropping reading of a nested script
 # does not follow its cd, so .. is read from the outer directory.
 want165 "a recursive rm of .. (in ~/a)" 'cd ~/a && bash -c "cd b && rm -rf .."'
+
+echo "--- #166: relative targets are read from the hook input's cwd (the directory the call runs in) ---"
+sb166() { # <cwd> <command>: the seatbelt's reason with that cwd, empty when allowed; both readers must agree
+  local a b ja jb
+  # The JSON is built here, not inside the bash -c string (as in sb165).
+  ja=$(jq -cn --arg c "$2" '{command: $c}'); jb=$(jq -cn --arg c "$2" --arg d "$1" '{tool_name: "Shell", tool_input: {command: $c}, cwd: $d}')
+  a=$(HOME="$HOME_FOR_LIB" bash -c '. "$1"; axonflow_catastrophic_reason Shell "$2" "$3"' _ "$LIB" "$ja" "$1")
+  b=$(HOME="$HOME_FOR_LIB" bash -c '. "$1"; axonflow_catastrophic_reason_nojq "$2"' _ "$LIB" "$jb")
+  [ "$a" = "$b" ] || { printf 'READERS DIFFER: jq=%s nojq=%s' "$a" "$b"; return; }
+  printf '%s' "$a"
+}
+want166() { # <expected reason> <cwd> <command>
+  local r; r=$(sb166 "$2" "$3")
+  [ "$r" = "$1" ] && pass "#166: in $2: $3 -> ${r:-allowed}" || fail "#166: in $2: $3: got '${r}', want '${1}'"
+}
+H=$HOME_FOR_LIB
+want166 "a recursive rm of . (in ~)" "$H" 'rm -rf .'
+want166 "a recursive rm of * (in ~)" "$H" 'rm -rf *'
+want166 'a recursive rm of $PWD (in ~)' "$H" 'rm -rf $PWD'
+want166 "a recursive rm of .. (in $H/x)" "$H/x" 'rm -rf ..'
+want166 "a recursive rm of ../.. (in $H/x/y)" "$H/x/y" 'rm -rf ../..'
+want166 "a recursive chmod of . (in /)" / 'chmod -R 777 .'
+want166 "a recursive rm of usr (in /)" / 'rm -rf usr'
+want166 "a recursive rm of someone (in /Users)" /Users 'rm -rf someone'
+want166 "a find that deletes under . (in ~)" "$H" "find . -not -name '*.pyc' -delete"
+want166 "a recursive rm of . (in ~) (through xargs)" "$H" 'ls | xargs rm -rf'
+want166 "an rsync --delete into . (in ~)" "$H" 'rsync -a --delete empty/ .'
+want166 "a recursive rm of . (in $H)" "$H/proj" 'cd .. && rm -rf .'
+want166 "a recursive rm of . (in ~)" "$H/./proj/.." 'rm -rf .'
+for dc in "/tmp/x/y|rm -rf .." "$H/proj|rm -rf *" "$H|rm -rf ./node_modules" "$H|find . -name '*.pyc' -delete" "$H|chown -R me ./x" \
+          "/|rm -rf tmp/x" "$H|cd /tmp/x && rm -rf ." "$H/proj|cd .. && rm -rf proj" \
+          "proj|rm -rf .." "~|rm -rf ." '$HOME|rm -rf *' "~/x|rm -rf .." "|rm -rf ." "/Users/*|rm -rf ." "/Users/axf-t?st-user|rm -rf ." "$(printf '/Users/axf-t\303\251st|rm -rf .')" "$H/../$(printf 'x%.0s' $(seq 4100))|rm -rf .."; do
+  want166 "" "${dc%%|*}" "${dc#*|}"
+done
+# The no-jq reader takes only a plain top-level cwd, with the same rules.
+r=$(jdec '{"tool_name":"Shell","cwd":"\/Users\/x","tool_input":{"command":"ls"}}')
+[ "${r:0:4}" = "OK  " ] && [ "$(printf '%s' "${r:69}" | head -1)" = /Users/x ] && pass "#166 reader: the top-level cwd, decoded" || fail "#166 reader: $r"
+r=$(jdec '{"command":"ls","cwd":"/Users/x"}')
+[ "${r:0:4}" = "OK  " ] && [ "$(printf '%s' "${r:69}" | head -1)" = /Users/x ] && [ "${r:78}" = ls ] && pass "#166 reader: beforeShellExecution's top-level cwd" || fail "#166 reader, top-level command: $r"
+r=$(jdec '{"tool_name":"Shell","cwd":"/a","cwd":"/b","tool_input":{"command":"ls"}}')
+[ "$r" = "BAD " ] && pass "#166 reader: a second top-level cwd is unreadable" || fail "#166 reader, two cwd keys: $r"
+r=$(jdec '{"tool_name":"Shell","c\u0077d":"/a","tool_input":{"command":"ls"}}')
+[ "$r" = "BAD " ] && pass "#166 reader: an escaped cwd key is unreadable" || fail "#166 reader, escaped cwd key: $r"
+r=$(jdec '{"tool_name":"X","cwd":"/a","tool_input":{"cwd":"/b","command":"ls"}}')
+[ "${r:0:4}" = "OK  " ] && [ "$(printf '%s' "${r:69}" | head -1)" = /a ] && pass "#166 reader: a nested cwd is not the hook's and is not read" || fail "#166 reader, nested cwd: $r"
+r=$(jdec '{"tool_name":"Shell","cwd":5,"tool_input":{"command":"ls"}}')
+[ "${r:0:4}" = "OK  " ] && [ "${r:69:1}" = "
+" ] && pass "#166 reader: a cwd that is not a string is no directory" || fail "#166 reader, numeric cwd: $r"
+r=$(jdec '{"tool_name":"Shell","cwd":"/a\nb","tool_input":{"command":"ls"}}')
+[ "${r:0:4}" = "OK  " ] && [ "${r:69:1}" = "
+" ] && [ "${r:70}" = ls ] && pass "#166 reader: a cwd with a line break is no directory" || fail "#166 reader, cwd with a line break: $r"
+r=$(jdec '{"tool_name":"Shell","cwd":"/a\qb","tool_input":{"command":"ls"}}')
+[ "$r" = "BAD " ] && pass "#166 reader: a bad escape in the cwd is unreadable" || fail "#166 reader, bad escape: $r"
+# Through the hook, with jq and without, in the tool form and the
+# beforeShellExecution form (the command and cwd at the top level).
+cwd_json() { jq -cn --arg c "$1" --arg d "$2" '{tool_name: "Shell", tool_input: {command: $c}, conversation_id: "c-166", cwd: $d}'; }
+cwd_json_top() { jq -cn --arg c "$1" --arg d "$2" '{command: $c, conversation_id: "c-166", cwd: $d}'; }
+for c in 'rm -rf .' 'rm -rf *' 'find . -delete'; do
+  for f in cwd_json cwd_json_top; do
+    fresh; run_hook "$PRE" "$($f "$c" "$T/h")"; [ "$(c7map)" = deny ] && pass "#166 hook denies in the home directory ($f): $c" || fail "#166 hook did not deny in the home directory ($f): $c"
+    fresh; rc=0; printf '%s' "$($f "$c" "$T/h")" | env -i HOME="$T/h" PATH="$T/nojq" /bin/bash "$PRE" >/dev/null 2>"$T/nojq-err" || rc=$?
+    [ "$rc" = 2 ] && grep -q 'seatbelt' "$T/nojq-err" && pass "#166 hook, no jq, denies in the home directory ($f): $c" || fail "#166 hook, no jq, did not deny ($f): rc=$rc $c"
+  done
+done
+fresh; mkdir -p "$T/h/proj"; run_hook "$PRE" "$(cwd_json 'rm -rf *' "$T/h/proj")"; [ "$(c7map)" != deny ] && pass "#166 hook: rm -rf * in a project runs" || fail "#166 hook denied rm -rf * in a project"
+fresh; run_hook "$PRE" "$(jq -cn '{tool_name: "Shell", tool_input: {command: "rm -rf ."}, conversation_id: "c-166", cwd: 5}')"; [ "$(c7map)" != deny ] && pass "#166 hook: a numeric cwd is no directory" || fail "#166 hook: numeric cwd denied"
+# A workspace root is not where the call runs: the seatbelt reads only cwd.
+fresh; run_hook "$PRE" "$(jq -cn --arg d "$T/h" '{tool_name: "Shell", tool_input: {command: "rm -rf ."}, conversation_id: "c-166", workspace_roots: [$d]}')"; [ "$(c7map)" != deny ] && pass "#166 hook: a workspace root alone is no directory for the seatbelt" || fail "#166 hook: workspace root read as the cwd"
 
 
 echo ""
