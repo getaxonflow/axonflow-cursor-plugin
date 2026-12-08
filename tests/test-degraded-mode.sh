@@ -1224,6 +1224,38 @@ for c in "echo $W1M" "echo $W1M; rm -rf ~"; do
   [ "$RC" = 2 ] && [ "$(echo "$t1 - $t0 < 4" | bc)" = 1 ] && pass "1 MB of short words: blocked in $(echo "$t1 - $t0" | bc)s ($(head -c 60 "$T/stderr"))" || fail "1 MB of short words: rc=$RC in $(echo "$t1 - $t0" | bc)s"
 done
 
+echo "--- quote-heavy input is read in linear time; two documents are blocked (#154 round 3) ---"
+cbig() { # <label> <want: deny|run> <perl expression printing the JSON>: no jq, < 5 s
+  local t0 t1 rc=0 d
+  perl -e "print $3" > "$T/big.json"
+  t0=$(nnow); env -i HOME="$T/h" PATH="$T/nojq" AXONFLOW_ENDPOINT=http://127.0.0.1:1 /bin/bash "$PRE" < "$T/big.json" >/dev/null 2>"$T/big-err" || rc=$?; t1=$(nnow)
+  if [ "$rc" = 2 ]; then d=deny; else d=run; fi
+  [ "$d" = "$2" ] && [ "$(echo "$t1 - $t0 < 5" | bc)" = 1 ] && pass "no jq, $1: $d in $(echo "$t1 - $t0" | bc)s" || fail "no jq, $1: $d (want $2, rc=$rc) in $(echo "$t1 - $t0" | bc)s"
+}
+cbig '1 MB of \" in a Shell command' deny 'q({"tool_name":"Shell","tool_input":{"command":"), q(\") x 500000, q("}})'
+cbig '4 MB of \" in a Shell command' deny 'q({"tool_name":"Shell","tool_input":{"command":"), q(\") x 2000000, q("}})'
+cbig '4 MB of \" in a beforeShellExecution command' deny 'q({"command":"), q(\") x 2000000, q("}})'
+cbig '4 MB of "a":"b" keys' deny 'q({"tool_name":"Shell","tool_input":{), q("a":"b",) x 500000, q("command":"ls"}})'
+cbig 'a 9 MB input of any tool' deny 'q({"tool_name":"Write","tool_input":{"path":"x","content":"), q(a) x 9000000, q("}})'
+cbig 'control: a 4 MB Write' run 'q({"tool_name":"Write","tool_input":{"path":"x","content":"), q(a\n) x 1300000, q("}})'
+[ "$(nl_rc '{"tool_name":"Read","tool_input":{"path":"x"}}{"tool_name":"Shell","tool_input":{"command":"rm -rf ~"}}')" = deny ] \
+  && pass "no jq: two documents (Read, then Shell rm -rf ~) are blocked" || fail "no jq: two documents run"
+fresh; run_hook "$PRE" '{"tool_name":"Read","tool_input":{"path":"x"}}{"tool_name":"Shell","tool_input":{"command":"rm -rf ~"}}'
+[ "$RC" = 2 ] && grep -q 'could not be read as JSON' "$T/stderr" && pass "with jq: two documents (Read, then Shell rm -rf ~) are blocked" || fail "with jq: two documents: rc=$RC"
+
+echo "--- the budget answers: which check found the call too slow, and the .. limit ---"
+# A command over the size cap: the seatbelt answers first, so the block names
+# its reason, not the governance-off check's.
+fresh; run_hook "$PRE" "$(shell_json "echo $(perl -e 'print "abcdefg " x 9000')")"
+[ "$RC" = 2 ] && grep -q 'could not check it in time (a command too long or complex to check in time)' "$T/stderr" \
+  && pass "a seatbelt that is out of budget blocks with its own reason" || fail "slow seatbelt reason: rc=$RC $(head -c 200 "$T/stderr")"
+DD=$(perl -e 'print "a/../" x 70')
+R=$(HOME="$T/h" bash -c '. "$1"; axonflow_governance_off_reason Shell "$(jq -cn --arg c "$2" "{command: \$c}")"' _ "$LIB" "echo {} > ~/${DD}.cursor/hooks.json")
+[ "$R" = "slow|a command with too many .. steps to check" ] && pass "more than 64 .. steps need the person" || fail "dot-dot limit: $R"
+DD=$(perl -e 'print "a/../" x 10')
+R=$(HOME="$T/h" bash -c '. "$1"; axonflow_governance_off_reason Shell "$(jq -cn --arg c "$2" "{command: \$c}")"' _ "$LIB" "echo {} > ~/${DD}.cursor/hooks.json")
+case "$R" in cursor\|*) pass "10 .. steps are resolved and read: $R" ;; *) fail "10 .. steps: $R" ;; esac
+
 echo ""
 echo "degraded-mode tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
