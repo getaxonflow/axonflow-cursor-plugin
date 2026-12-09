@@ -1523,6 +1523,47 @@ fresh; run_hook "$PRE" "$(jq -cn '{tool_name: "Shell", tool_input: {command: "rm
 fresh; run_hook "$PRE" "$(jq -cn --arg d "$T/h" '{tool_name: "Shell", tool_input: {command: "rm -rf ."}, conversation_id: "c-166", workspace_roots: [$d]}')"; [ "$(c7map)" != deny ] && pass "#166 hook: a workspace root alone is no directory for the seatbelt" || fail "#166 hook: workspace root read as the cwd"
 
 
+echo "--- #172: a glob of wildcards, classes and dots names a protected directory's contents ---"
+# .[!.]*, .??*, ?*, [a-z]* in a protected directory match its entries (all
+# its dotfiles, or all of it), so they read like * and .*. A literal part
+# (*.pyc, .[!.]*.log, [.]cache) names specific entries and does not.
+for c in '.[!.]*' '.??*' './.[!.]*' '.[^.]*' '..?*' '?*' '[a-z]*' '[[:alpha:]]*' '.[[:alnum:]]*' '.[!.]*/'; do
+  want166 "a recursive rm of $c (in ~)" "$H" "rm -rf $c"
+done
+want166 "a recursive rm of .[!.]* (in ~)" /tmp 'cd ~ && rm -rf .[!.]*'
+want166 "a recursive rm of .[!.]* (in ~)" /tmp 'cd ~; rm -rf .[!.]*'
+want166 "a recursive rm of .[!.]* (in ~)" "$H" 'rm -fr -- .[!.]*'
+want166 "a recursive rm of .[!.]* (in ~)" "$H" 'sudo rm -rf .[!.]*'
+want166 "a recursive rm of [!.]* (in ~)" "$H" 'rm -rf {.,}[!.]*'
+for c in '~/.[!.]*' '$HOME/.??*' '/.[!.]*' '/usr/local/.??*' "$H/.[!.]*" '~/x/../.[!.]*'; do
+  want166 "a recursive rm of $c" /tmp "rm -rf $c"
+done
+want166 'a recursive rm of $HOME/.[^.]*' /tmp 'rm -rf ${HOME}/.[^.]*'
+want166 "a recursive rm of ~/.[!.]*" /tmp "bash -c 'rm -rf ~/.[!.]*'"
+# Every other check that reads * reads these the same way.
+want166 "a recursive chmod of .[!.]* (in ~)" "$H" 'chmod -R go-rwx .[!.]*'
+want166 "a recursive chown of .[!.]* (in ~)" "$H" 'chown -R me .[!.]*'
+want166 "a recursive rm of .[!.]* (in ~) (through xargs)" "$H" 'ls -d .[!.]* | xargs rm -rf'
+want166 "a find that deletes under .[!.]* (in ~)" "$H" 'find .[!.]* -delete'
+want166 "an rsync --delete into ?* (in ~)" "$H" 'rsync -a --delete /tmp/x/ ?*'
+# Controls: a literal part, a place that is not protected, or a command that
+# does not delete.
+for dc in "$H|rm -rf ./*.pyc" "$H|rm -rf .cache" "$H|rm -f ~/.*.swp" "$H|rm -f .zcompdump*" "/tmp|rm -rf ~/.cache/*" "/tmp|rm -rf ~/x/.[!.]*" \
+          "/tmp|rm -rf .[!.]*" "$H/proj|rm -rf .[!.]*" "$H/proj|rm -rf ?*" "$H|rm -rf ..." "$H|rm -rf .[!.]*.log" "$H|rm -rf [.]cache" "$H|rm -rf [" \
+          "$H|rm -rf ~/.[!.]*/x" "$H|ls .[!.]*" "$H|chmod 600 .??*" "$H|mv .[!.]* /tmp/" "$H|cp -r .[!.]* /tmp/b/" "$H|tar czf /tmp/d.tgz .[!.]*"; do
+  want166 "" "${dc%%|*}" "${dc#*|}"
+done
+o=$(bash -c '. "$1"; for w in ".[!.]*" ".??*" "..?*" "?*" "[a-z]*" "[[:alpha:]]*" "*"; do _axonflow_glob_only "$w" || echo "no:$w"; done; for w in "" . .. ... a "*.pyc" ".[!.]*.log" "[.]cache" "[" "[a" ".[!.]x"; do _axonflow_glob_only "$w" && echo "yes:$w"; done' _ "$LIB")
+[ -z "$o" ] && pass "#172 glob_only: wildcards, classes and dots only, with a wildcard or class" || fail "#172 glob_only: $o"
+for c in 'rm -rf .[!.]*' 'rm -rf .??*'; do
+  for f in cwd_json cwd_json_top; do
+    fresh; run_hook "$PRE" "$($f "$c" "$T/h")"; [ "$(c7map)" = deny ] && pass "#172 hook denies in the home directory ($f): $c" || fail "#172 hook did not deny in the home directory ($f): $c"
+    fresh; rc=0; printf '%s' "$($f "$c" "$T/h")" | env -i HOME="$T/h" PATH="$T/nojq" /bin/bash "$PRE" >/dev/null 2>"$T/nojq-err" || rc=$?
+    [ "$rc" = 2 ] && grep -q 'seatbelt' "$T/nojq-err" && pass "#172 hook, no jq, denies in the home directory ($f): $c" || fail "#172 hook, no jq, did not deny ($f): rc=$rc $c"
+  done
+done
+fresh; mkdir -p "$T/h/proj"; run_hook "$PRE" "$(cwd_json 'rm -rf .[!.]*' "$T/h/proj")"; [ "$(c7map)" != deny ] && pass "#172 hook: rm -rf .[!.]* in a project runs" || fail "#172 hook denied rm -rf .[!.]* in a project"
+
 echo ""
 echo "degraded-mode tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
