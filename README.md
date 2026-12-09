@@ -274,9 +274,20 @@ export AXONFLOW_AUTH=$(echo -n "your-client-id:your-client-secret" | base64)
 export AXONFLOW_USER_TOKEN=<token minted by your org admin>
 ```
 
-## Upgrade to Hosted Starter
+## Hosted plans
 
-Hosted Starter is the paid Hosted plan: a monthly subscription bought in the AxonFlow portal on Community SaaS, which raises the Free limits for hosted governance. Subscribe from your account in the portal, then link this installation with the Hosted device-link flow described under [Community SaaS](#community-saas--for-early-exploration-only); the plugin needs no separate licence token. Ask the agent to call `axonflow_list_hosted_starter_features` for the plan's limits as the server reports them; plans and prices are on https://getaxonflow.com/pricing/.
+Hosted has four plans. All are billed monthly, and the paid plans carry a 14-day refund. Plans and prices: https://getaxonflow.com/saas-pricing/.
+
+| Plan | Price | Governed events | Requests per minute | Seats | Audit retention | Cases |
+|---|---|---|---|---|---|---|
+| Free | $0 | 1,000 per UTC day | 25 | 1 | 3 days | none |
+| Hosted Starter | $9.99/month | 100,000 per month | 120 | 2 | 30 days | 100 per month |
+| Hosted Team | $99.99/month | 1,500,000 per month | 750 | 5 | 90 days | 2,000 per month |
+| Hosted Scale | $499.99/month | 10,000,000 per month | 5,000 | 25 | 365 days | 20,000 per month |
+
+At a governed-event or request limit, AxonFlow stops governing that tenant until the period resets (the UTC month for a paid plan, the UTC day for Free) or until an upgrade. The plugin keeps running your tool calls with a warning that names your plan, and its local seatbelt still applies (see [When governance is degraded](#when-governance-is-degraded-not-linked-or-over-a-hosted-limit)). Work AxonFlow runs itself, such as a proxied model call, waits for the reset.
+
+Subscribe to a paid plan from your account in the AxonFlow portal, then link this installation with the Hosted device-link flow described under [Community SaaS](#community-saas--for-early-exploration-only); the plugin needs no separate licence token. Ask the agent to call `axonflow_list_hosted_starter_features` for the plan's limits as the server reports them.
 
 > **Plugin Pro is retired.** The plugin no longer reads `AXONFLOW_LICENSE_TOKEN` or `~/.config/axonflow/license-token`, no longer sends an `X-License-Token` header (the `mcp.json` header template is gone too), and the mode-clarity canary no longer appends `Pro tier active`. A leftover token file is ignored and can be deleted.
 
@@ -316,7 +327,7 @@ In the chat, use the `/axonflow-status` skill to have the agent run this for you
 The plugin never bricks a Cursor session. On Hosted, in three cases the call **runs** instead of being blocked, and the plugin says so in Cursor (to you and to the agent):
 
 - **Not linked.** No linked Hosted credential (never linked, or the saved one is missing, expired or unreadable). Nothing is sent to AxonFlow. The warning gives the exact link command: `node "<plugin dir>/scripts/hosted-link.mjs"`. An installation that has run linked never degrades this way: once any call ran with a linked credential, the plugin records that in `~/.config/axonflow/install-linked` and `~/.cache/axonflow/install-linked` (either copy counts). If the credential later goes missing, unreadable, expired or changed, every call, in this conversation and every later one, is blocked until you re-link in your own terminal, so an agent cannot unlink governance by losing the credential. To stop using Hosted on purpose, run `node "<plugin dir>/scripts/hosted-link.mjs" --unlink` yourself: it removes the credential and those records.
-- **Over a request limit.** An HTTP 429 (a per-minute limit, a daily quota, the monthly governed-event allowance) or a limit envelope. The warning names the limit and, when it is plausible for that limit, when it resets. Every Hosted call still asks AxonFlow, so governance resumes by itself when the limit resets or the plan changes. The post hook does not ask the agent to discard output it could not check.
+- **Over a request limit.** An HTTP 429 (a per-minute limit, a daily quota, the monthly governed-event allowance) or a limit envelope. The warning names the limit and, when it is plausible for that limit, when it resets. A current Hosted server also names your plan; the warning then begins, for example, `AxonFlow: your Hosted Team plan reached its limit (the monthly governed-event allowance is used up). AxonFlow is not governing calls until 2027-01-01T00:00:00Z or an upgrade: https://getaxonflow.com/saas-pricing/`. Every Hosted call still asks AxonFlow, so governance resumes by itself when the limit resets or the plan changes. The post hook does not ask the agent to discard output it could not check.
 - **No active plan.** HTTP 402. The warning names the Hosted Portal, https://portal.try.getaxonflow.com/hosted/start. Degraded calls get no governance, not the paid product.
 
 A self-hosted deployment keeps blocking over its own limits.
@@ -351,6 +362,14 @@ When the plugin's hooks hit a cap (daily governed events, active custom policies
 [AxonFlow] Daily governed-event limit reached (limit 200). Resets at 2026-12-01T00:00:00Z.
 [AxonFlow] Upgrade to Hosted Starter: https://getaxonflow.com/pricing/
 ```
+
+A current Hosted server also names your plan, when governance resumes and where to upgrade. The plugin then prints one line instead, for example:
+
+```
+[AxonFlow] Your Hosted Team plan reached its limit: Monthly governed-event allowance reached (limit 1500000). AxonFlow is not governing calls until 2027-01-01T00:00:00Z or an upgrade: https://getaxonflow.com/saas-pricing/
+```
+
+The server's values are checked before they are printed: the plan name keeps only letters, digits and spaces, the resume time is printed only as an RFC 3339 timestamp, and the upgrade link only when it is an `https` URL on `getaxonflow.com` (the pricing page is printed otherwise). For a per-minute limit the line says governance resumes when the limit resets, not at the end of the billing period. Without the plan name (an older server) the plugin prints the lines above.
 
 Older servers label the upgrade tier `Pro` (the retired plan); for those the plugin prints the limit statement only, with no upgrade link. The envelope's `buy_url` and `compare_url` are never printed (an older server's `buy_url` is the retired `buy.stripe.com` payment link). The plugin also stamps a local file with the limit and its reset time (from `Retry-After` when present). The stamp only words the warning: it never lets a Hosted call skip its check, because it is a file the agent could write. On a self-hosted deployment, a fresh per-minute or rate-limit stamp keeps calls off the network, and denied, for at most two minutes, so a real per-minute lockout is not extended by re-checks; a stamp written by hand can only deny. The upgrade nudge is shown at most once per UTC day so it doesn't spam every hook.
 
@@ -483,15 +502,15 @@ Beyond automatic hooks, the agent's MCP server exposes **15 tools** Cursor can i
 | `axonflow_create_tenant_policy` | Visible + capped active count | Higher cap (the server reports it via `axonflow_list_hosted_starter_features`) |
 | `axonflow_get_cost_estimate` | Filtered out of `tools/list` — a Hosted Starter feature | Visible + callable |
 
-Tool results come from the AxonFlow server the plugin is connected to; they reach Cursor directly and the plugin does not change them. When a Free-tier cap is hit on these tools, the agent returns a structured upgrade envelope (same shape as the 429 daily-quota envelope) and the plugin surfaces the upgrade prompt to stderr — see [Limit facts and upgrade prompts](#limit-facts-and-upgrade-prompts).
+Tool results come from the AxonFlow server the plugin is connected to; they reach Cursor directly and the plugin does not change them. When a plan limit is hit on these tools, the agent returns a structured upgrade envelope (same shape as the 429 daily-quota envelope) and the plugin surfaces the upgrade prompt to stderr — see [Limit facts and upgrade prompts](#limit-facts-and-upgrade-prompts).
 
 See [Session Overrides](https://docs.getaxonflow.com/docs/governance/overrides/).
 
 ---
 
-## Free-tier limits and upgrade prompts
+## Plan limits and upgrade prompts
 
-See [Limit facts and upgrade prompts](#limit-facts-and-upgrade-prompts) under [Upgrade to Hosted Starter](#upgrade-to-hosted-starter): the plugin prints its own statement of the limit, adds `Upgrade to Hosted Starter: https://getaxonflow.com/pricing/` when the envelope names Hosted Starter. Each call still asks AxonFlow, so nothing is skipped while the cap holds.
+See [Limit facts and upgrade prompts](#limit-facts-and-upgrade-prompts) under [Hosted plans](#hosted-plans): the plugin prints its own statement of the limit, names your plan when the server sends it, and otherwise adds `Upgrade to Hosted Starter: https://getaxonflow.com/pricing/` when the envelope names Hosted Starter. Each call still asks AxonFlow, so nothing is skipped while the cap holds.
 
 ---
 
